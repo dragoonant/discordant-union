@@ -40,7 +40,7 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
     const col = groups.filter((g) => g.at === d.id);
     const status =
       s.owner === 'player' ? (d.income ? `${money(d.income + (c.bonus[d.id] ?? 0))}/day` : 'Held') + (s.militia ? ` · ${s.militia} militia` : '')
-      : s.owner === 'enemy' ? (c.known(d.id) ? `${s.garrison} hostiles` : 'Strength unknown') + (d.income ? ` · ${money(d.income)}/day` : '')
+      : s.owner === 'enemy' ? (c.known(d.id) ? `${s.garrison} hostiles` : '? hostiles') + (d.income ? ` · ${money(d.income)}/day` : '')
       : 'Unclaimed';
     return `<button class="sec ${s.owner} ${d.id === v.selected ? 'sel' : ''} ${near.includes(d.id) ? 'near' : ''}" data-sector="${d.id}" style="grid-column:${d.x + 1};grid-row:${d.y + 1}">
       <span class="sid">${d.id}</span>

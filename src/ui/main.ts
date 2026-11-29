@@ -48,6 +48,8 @@ const strat: StratView = { selected: 'A4', report: null, confirmDismiss: '', con
 const SAVE_KEY = 'discordant-union-campaign';
 let shopMerc = '';
 
+/** True on phones and tablets, where there is no hover and no right button. */
+const coarse = matchMedia('(pointer: coarse)').matches;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const selected = (): Unit | undefined => game.units[ui.selectedId];
 const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
@@ -289,7 +291,7 @@ function renderTip() {
     html = `<div class="head"><span>${esc(t.kind)}</span><span class="sub">${t.stance === 'stand' ? 'standing' : t.stance === 'crouch' ? 'crouched' : 'prone'} · ${state}</span></div>
       <div class="chance" style="color:${c.blocked ? 'var(--dim)' : col}">${c.blocked ? '—' : c.chance + '%'} <span class="sub">${ui.part}${ui.burst && u.weapon.burst ? ' · burst' : ''}</span></div>
       ${c.blocked ? '' : `<table>${rows}</table>`}
-      ${warn ? `<div class="warn">${warn}</div>` : `<div class="sub">${c.ap} AP of ${u.ap} · right-click to aim · T body part</div>`}`;
+      ${warn ? `<div class="warn">${warn}</div>` : `<div class="sub">${c.ap} AP of ${u.ap} · ${coarse ? 'tap again to fire' : 'right-click to aim · T body part'}</div>`}`;
   } else if (u && ui.mode === 'grenade' && ui.hover) {
     html = ui.grenadeOk ? `<div class="head"><span>Throw grenade</span><span>${GRENADE_AP} AP</span></div>` : `<div class="warn">${grenades(u) <= 0 ? 'No grenades' : u.ap < GRENADE_AP ? `Needs ${GRENADE_AP} AP` : 'Out of range'}</div>`;
   } else if (u && ui.mode === 'look' && ui.hover) {
@@ -298,7 +300,7 @@ function renderTip() {
     const ok = ui.path.cost <= u.ap;
     const end = ui.path.path[ui.path.path.length - 1].level;
     const verb = end > u.level ? 'Climb up' : end < u.level ? 'Climb down' : 'Move';
-    html = `<div class="head"><span>${verb}</span><span class="${ok ? '' : 'warn'}">${ui.path.cost} AP</span></div>${ok ? '' : `<div class="sub">${u.name} has ${u.ap} — will stop short</div>`}`;
+    html = `<div class="head"><span>${verb}</span><span class="${ok ? '' : 'warn'}">${ui.path.cost} AP</span></div>${ok ? '' : `<div class="sub">${u.name} has ${u.ap} — will stop short</div>`}${coarse ? '<div class="sub">tap again to go</div>' : ''}`;
   }
   if (!html || !mouse.inside || game.busy) {
     tip.style.display = 'none';
@@ -314,7 +316,7 @@ function renderTip() {
 function renderHud() {
   const g = game;
   const u = selected();
-  const stamp = [g.version, ui.selectedId, ui.mode, ui.burst, ui.part, g.busy, g.awaitingPlayer, invOpen, retreatArmed].join('|');
+  const stamp = [g.version, ui.selectedId, ui.mode, ui.burst, ui.part, g.busy, g.awaitingPlayer, invOpen, retreatArmed, ui.aim].join('|');
   if (stamp === hudStamp) return;
   hudStamp = stamp;
 
@@ -361,6 +363,7 @@ function renderHud() {
         btn('crouch', 'Crouch', 'C', can && u.stance !== 'crouch', u.stance === 'crouch'),
         btn('prone', 'Prone', 'P', can && u.stance !== 'prone', u.stance === 'prone'),
         btn('part', cap(ui.part), 'T', can),
+        btn('aim', `Aim ×${ui.aim}`, 'A', can, ui.aim > 0),
         btn('burst', 'Burst', 'B', can && !!u.weapon.burst, ui.burst && !!u.weapon.burst),
         btn('grenade', `Grenade ×${grenades(u)}`, 'G', can && grenades(u) > 0, ui.mode === 'grenade'),
         btn('reload', 'Reload', 'R', can && spareRounds(u) > 0 && u.ammo < u.weapon.magSize && u.ap >= u.weapon.apReload),
@@ -423,6 +426,7 @@ async function command(fn: () => Promise<unknown>) {
 }
 
 function select(id: number) {
+  armed = '';
   const u = game.units[id];
   if (!u || u.side !== 'player' || !u.alive) return;
   ui.selectedId = id;
@@ -442,6 +446,7 @@ function doAction(act: string) {
     return;
   }
   if (!u || !g.canControl(u) || g.busy) return;
+  armed = '';
   switch (act) {
     case 'aid': {
       const t = g.aidTargets(u)[0];
@@ -457,6 +462,9 @@ function doAction(act: string) {
       return void command(() => g.cmdReload(u));
     case 'burst':
       ui.burst = !ui.burst;
+      break;
+    case 'aim':
+      ui.aim = (ui.aim + 1) % (MAX_AIM + 1);
       break;
     case 'part':
       ui.part = ui.part === 'torso' ? 'head' : ui.part === 'head' ? 'legs' : 'torso';
@@ -518,39 +526,114 @@ function bumpAim(d: number) {
   updateHover();
 }
 
+// One set of handlers for mouse and touch. With a mouse: hover previews, left click acts,
+// right-drag pans, right click or the wheel adds aim. With fingers there is no hover, so the
+// first tap previews and a second tap on the same thing confirms; drag pans, pinch zooms.
 let drag: { x: number; y: number; moved: boolean } | null = null;
-canvas.addEventListener('mousemove', (e) => {
-  mouse.x = e.clientX;
-  mouse.y = e.clientY;
+const fingers = new Map<number, { x: number; y: number; sx: number; sy: number }>();
+let fingersMoved = false;
+let pinch = { d: 0, mx: 0, my: 0 };
+let armed = '';
+
+const spread = () => {
+  const [a, b] = [...fingers.values()];
+  return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+};
+
+function onTap(x: number, y: number) {
+  mouse.x = x;
+  mouse.y = y;
   mouse.inside = true;
-  if (drag) {
-    const dx = e.clientX - drag.x;
-    const dy = e.clientY - drag.y;
-    if (drag.moved || Math.abs(dx) + Math.abs(dy) > 5) {
-      drag.moved = true;
-      view.pan(dx, dy);
-      drag.x = e.clientX;
-      drag.y = e.clientY;
-    }
-  }
   updateHover();
+  if (!started || game.busy) return;
+  const picked = view.pickUnit(x, y);
+  if (picked && picked.side === 'player' && ui.mode === 'normal') {
+    armed = '';
+    return select(picked.id);
+  }
+  const h = ui.hover;
+  const key = ui.target ? `unit${ui.target.id}` : h ? `${ui.mode}:${h.x},${h.y},${h.level}` : '';
+  if (key && key === armed) {
+    armed = '';
+    void onClick();
+  } else armed = key;
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse') {
+    if (e.button !== 0) drag = { x: e.clientX, y: e.clientY, moved: false };
+    return;
+  }
+  canvas.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
+  if (fingers.size === 1) fingersMoved = false;
+  else {
+    fingersMoved = true;
+    if (fingers.size === 2) pinch = spread();
+  }
 });
-canvas.addEventListener('mouseleave', () => {
+canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse') {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+    mouse.inside = true;
+    if (drag) {
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (drag.moved || Math.abs(dx) + Math.abs(dy) > 5) {
+        drag.moved = true;
+        view.pan(dx, dy);
+        drag.x = e.clientX;
+        drag.y = e.clientY;
+      }
+    }
+    return updateHover();
+  }
+  const f = fingers.get(e.pointerId);
+  if (!f) return;
+  const dx = e.clientX - f.x;
+  const dy = e.clientY - f.y;
+  f.x = e.clientX;
+  f.y = e.clientY;
+  if (fingers.size === 1) {
+    if (fingersMoved || Math.hypot(f.x - f.sx, f.y - f.sy) > 10) {
+      fingersMoved = true;
+      mouse.inside = false; // the preview would only get in the way while dragging
+      view.pan(dx, dy);
+      updateHover();
+    }
+  } else if (fingers.size === 2) {
+    const now = spread();
+    if (pinch.d > 0) view.zoomAt(now.d / pinch.d, now.mx, now.my);
+    view.pan(now.mx - pinch.mx, now.my - pinch.my);
+    pinch = now;
+  }
+});
+const liftFinger = (e: PointerEvent) => {
+  if (e.pointerType === 'mouse') {
+    if (e.type !== 'pointerup') return;
+    if (e.button === 0) void onClick();
+    else if (drag && !drag.moved && e.button === 2) {
+      if (ui.mode !== 'normal') ui.mode = 'normal';
+      else bumpAim(1);
+      updateHover();
+    }
+    drag = null;
+    return;
+  }
+  if (!fingers.has(e.pointerId)) return;
+  const tap = fingers.size === 1 && !fingersMoved && e.type === 'pointerup';
+  fingers.delete(e.pointerId);
+  if (fingers.size === 2) pinch = spread();
+  if (tap) onTap(e.clientX, e.clientY);
+};
+canvas.addEventListener('pointerup', liftFinger);
+canvas.addEventListener('pointercancel', liftFinger);
+canvas.addEventListener('pointerleave', (e) => {
+  if (e.pointerType !== 'mouse') return;
   mouse.inside = false;
   drag = null;
   updateHover();
-});
-canvas.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) drag = { x: e.clientX, y: e.clientY, moved: false };
-});
-canvas.addEventListener('mouseup', (e) => {
-  if (e.button === 0) void onClick();
-  else if (drag && !drag.moved && e.button === 2) {
-    if (ui.mode !== 'normal') ui.mode = 'normal';
-    else bumpAim(1);
-    updateHover();
-  }
-  drag = null;
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener(
@@ -558,9 +641,13 @@ canvas.addEventListener(
   (e) => {
     e.preventDefault();
     if (ui.target) bumpAim(e.deltaY < 0 ? 1 : -1);
+    else view.zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX, e.clientY);
   },
   { passive: false },
 );
+// stop the browser zooming the whole page out from under the game (Safari pinch and double-tap)
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(type, (e) => e.preventDefault());
+document.addEventListener('dblclick', (e) => e.preventDefault());
 
 document.addEventListener('click', (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-merc],[data-inv],[data-hire]');
@@ -812,7 +899,7 @@ function shopAction(a: string) {
   showShop();
 }
 
-const KEYS: Record<string, string> = { s: 'stand', c: 'crouch', p: 'prone', r: 'reload', b: 'burst', g: 'grenade', l: 'look', t: 'part', f: 'aid', i: 'inv', enter: 'endturn' };
+const KEYS: Record<string, string> = { s: 'stand', c: 'crouch', p: 'prone', r: 'reload', b: 'burst', g: 'grenade', l: 'look', t: 'part', a: 'aim', f: 'aid', i: 'inv', enter: 'endturn' };
 window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k.startsWith('arrow')) {

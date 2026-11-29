@@ -47,6 +47,15 @@ export class Renderer {
   private camTarget: Point | null = null;
   w = 0;
   h = 0;
+  /** Camera zoom. Everything in the world is drawn this many times larger. */
+  zoom = 1;
+  /** Size of the view in world-drawing pixels, which shrinks as you zoom in. */
+  get vw() {
+    return this.w / this.zoom;
+  }
+  get vh() {
+    return this.h / this.zoom;
+  }
   moves = new Map<number, { from: Step; to: Step; t0: number; dur: number }>();
   private fx: Fx[] = [];
   private flashes = new Map<number, number>();
@@ -67,7 +76,6 @@ export class Renderer {
     this.h = this.canvas.clientHeight;
     this.canvas.width = Math.round(this.w * dpr);
     this.canvas.height = Math.round(this.h * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   /** World (tile units, fractional) to screen pixels. */
@@ -80,27 +88,38 @@ export class Renderer {
     return { x: Math.floor((a + b) / 2), y: Math.floor((b - a) / 2) };
   }
   centerOn(wx: number, wy: number) {
-    this.cam.x = this.w / 2 - ((wx - wy) * TW) / 2;
-    this.cam.y = this.h / 2 - ((wx + wy) * TH) / 2;
+    this.cam.x = this.vw / 2 - ((wx - wy) * TW) / 2;
+    this.cam.y = this.vh / 2 - ((wx + wy) * TH) / 2;
     this.camTarget = null;
   }
   /** Glide the camera over if the point is off screen, or (loosely) just near the edge. */
   focus(wx: number, wy: number, loose = true) {
     const p = this.toScreen(wx, wy);
-    const mx = loose ? this.w * 0.2 : 40;
-    const my = loose ? this.h * 0.25 : 120;
-    if (p.x > mx && p.x < this.w - mx && p.y > my && p.y < this.h - my) return;
-    this.camTarget = { x: this.w / 2 - ((wx - wy) * TW) / 2, y: this.h / 2 - ((wx + wy) * TH) / 2 };
+    const mx = loose ? this.vw * 0.2 : 40;
+    const my = loose ? this.vh * 0.25 : 120;
+    if (p.x > mx && p.x < this.vw - mx && p.y > my && p.y < this.vh - my) return;
+    this.camTarget = { x: this.vw / 2 - ((wx - wy) * TW) / 2, y: this.vh / 2 - ((wx + wy) * TH) / 2 };
   }
+  /** Moves the camera by a distance given in screen pixels. */
   pan(dx: number, dy: number) {
-    this.cam.x += dx;
-    this.cam.y += dy;
+    this.cam.x += dx / this.zoom;
+    this.cam.y += dy / this.zoom;
+    this.camTarget = null;
+  }
+  /** Zooms by a factor, keeping whatever is under the given screen point where it is. */
+  zoomAt(factor: number, sx: number, sy: number) {
+    const z = Math.max(0.5, Math.min(2.2, this.zoom * factor));
+    this.cam.x += sx / z - sx / this.zoom;
+    this.cam.y += sy / z - sy / this.zoom;
+    this.zoom = z;
     this.camTarget = null;
   }
 
   /** The unit drawn under a screen point, if any (sprites stand taller than their tile). */
   pickUnit(sx: number, sy: number): Unit | null {
     const g = this.game();
+    sx /= this.zoom;
+    sy /= this.zoom;
     let best: Unit | null = null;
     for (const u of g.units) {
       if (!u.alive || (u.side === 'enemy' && !g.seen.player.has(u.id))) continue;
@@ -118,6 +137,8 @@ export class Renderer {
    */
   pick(sx: number, sy: number): Step {
     const g = this.game();
+    sx /= this.zoom;
+    sy /= this.zoom;
     const r = this.toTile(sx, sy + ROOF_PX);
     const b = g.map.roofAt(r.x, r.y);
     if (b && g.knownRoofs.has(b)) {
@@ -441,7 +462,7 @@ export class Renderer {
     if (b && b.until > now) {
       ctx.font = '600 12px system-ui, sans-serif';
       const tw = ctx.measureText(b.text).width + 14;
-      const bx = Math.max(6, Math.min(this.w - tw - 6, p.x - tw / 2));
+      const bx = Math.max(6, Math.min(this.vw - tw - 6, p.x - tw / 2));
       const by = top - 44;
       ctx.fillStyle = 'rgba(245,240,220,0.96)';
       ctx.beginPath();
@@ -469,8 +490,10 @@ export class Renderer {
       this.cam.y += (this.camTarget.y - this.cam.y) * 0.25;
       if (Math.abs(this.camTarget.x - this.cam.x) + Math.abs(this.camTarget.y - this.cam.y) < 1) this.camTarget = null;
     }
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr * this.zoom, 0, 0, dpr * this.zoom, 0, 0);
     ctx.fillStyle = '#0c0f0d';
-    ctx.fillRect(0, 0, this.w, this.h);
+    ctx.fillRect(0, 0, this.vw + 1, this.vh + 1);
 
     const sel = g.units[ui.selectedId];
     const selAp = sel && g.canControl(sel) ? sel.ap : -1;
@@ -481,7 +504,7 @@ export class Renderer {
         const i = map.idx(x, y);
         if (!g.explored[i]) continue;
         const c = this.toScreen(x + 0.5, y + 0.5);
-        if (c.x < -TW || c.x > this.w + TW || c.y < -TH || c.y > this.h + TH * 3) continue;
+        if (c.x < -TW || c.x > this.vw + TW || c.y < -TH || c.y > this.vh + TH * 3) continue;
         const vis = g.visible[i] === 1;
         const tone = (vis ? 1 : 0.42) * (1 + (((x * 7 + y * 13) % 5) - 2) * 0.025);
         ctx.fillStyle = shade(GROUND[map.ground[i]], tone);
@@ -618,7 +641,7 @@ export class Renderer {
         const up = unitAt.get(i + tiles);
         if (!o && !u && !roofed) continue;
         const c = this.toScreen(x + 0.5, y + 0.5);
-        if (c.x < -TW || c.x > this.w + TW || c.y < -TH || c.y > this.h + TH * 5) continue;
+        if (c.x < -TW || c.x > this.vw + TW || c.y < -TH || c.y > this.vh + TH * 5) continue;
         const f = g.visible[i] ? 1 : g.explored[i] ? 0.45 : 0.6;
         const fade = behind(x, y);
         if (o && o.kind !== 'bush' && g.explored[i]) this.drawObj(o.kind, x, y, f, fade);
@@ -685,7 +708,7 @@ export class Renderer {
     if (g.night) {
       // moonlight: everything cooler and dimmer, effects and labels left bright on top
       ctx.fillStyle = 'rgba(14, 22, 58, 0.42)';
-      ctx.fillRect(0, 0, this.w, this.h);
+      ctx.fillRect(0, 0, this.vw, this.vh);
     }
     this.fx = this.fx.filter((f) => now - f.t0 < f.dur);
     for (const f of this.fx) f.draw(ctx, (now - f.t0) / f.dur);
