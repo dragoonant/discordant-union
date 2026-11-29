@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Discordant Union</title>
+  </head>
+  <body>
+    <div id="game">
+      <canvas id="view"></canvas>
+
+      <header id="top">
+        <div class="brand">DISCORDANT UNION <span>Depot Raid</span></div>
+        <div id="status"></div>
+        <div class="top-right">
+          <button id="help-btn" title="Controls (H)">?</button>
+          <button id="endturn">End turn</button>
+        </div>
+      </header>
+
+      <div id="banner"></div>
+      <div id="tip"></div>
+
+      <footer id="bottom">
+        <div id="mercs"></div>
+        <div id="actions"></div>
+        <div id="log"></div>
+      </footer>
+
+      <div id="intro" class="overlay">
+        <div class="card">
+          <h1>Depot Raid</h1>
+          <p>
+            Four of you at the treeline. Eight of them around a supply depot across the road, and they do not know you are here yet.
+            Kill them all. Nobody is coming to help.
+          </p>
+          <div class="cols">
+            <ul>
+              <li><b>Click</b> a tile to move, an enemy to shoot</li>
+              <li><b>Right-click</b> or <b>wheel</b> on an enemy to add aim</li>
+              <li><b>T</b> head / torso / legs · <b>B</b> burst fire</li>
+              <li><b>S C P</b> stand, crouch, go prone</li>
+              <li><b>G</b> grenade · <b>R</b> reload · <b>L</b> look (turn)</li>
+            </ul>
+            <ul>
+              <li><b>1–4</b> or <b>Tab</b> pick a merc</li>
+              <li><b>Enter</b> end turn · <b>Esc</b> cancel</li>
+              <li><b>Arrows</b> or <b>right-drag</b> move the camera</li>
+              <li>You only see what your mercs are facing</li>
+              <li>AP you do not spend can win you an <b>interrupt</b> on their turn</li>
+            </ul>
+          </div>
+          <button id="begin">Begin</button>
+        </div>
+      </div>
+
+      <div id="end" class="overlay hidden">
+        <div class="card">
+          <h1 id="end-title"></h1>
+          <p id="end-text"></p>
+          <button id="restart">Play again</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/ui/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,359 @@
+:root {
+  color-scheme: dark; /* one deliberate look: night-ops green on near-black */
+  --bg: #0c0f0d;
+  --panel: rgba(22, 27, 22, 0.92);
+  --line: #39432f;
+  --ink: #e4e8dc;
+  --dim: #98a38c;
+  --accent: #f4e9a6;
+  --good: #7ed36b;
+  --warn: #e6c14a;
+  --bad: #e0564a;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+#game {
+  position: fixed;
+  inset: 0;
+}
+#view {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+button {
+  font: inherit;
+  color: var(--ink);
+  background: #2a3324;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) {
+  background: #36422e;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+button.on {
+  background: #5b5326;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+kbd {
+  font: 600 10px ui-monospace, monospace;
+  color: var(--dim);
+  margin-left: 5px;
+}
+
+#top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: linear-gradient(rgba(12, 15, 13, 0.9), rgba(12, 15, 13, 0));
+  pointer-events: none;
+}
+#top > * {
+  pointer-events: auto;
+}
+.brand {
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  font-size: 12px;
+}
+.brand span {
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--dim);
+  margin-left: 8px;
+}
+#status {
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-weight: 600;
+  white-space: nowrap;
+}
+#status.enemy {
+  border-color: var(--bad);
+  color: #ffb1a8;
+}
+#status.interrupt {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.top-right {
+  display: flex;
+  gap: 8px;
+}
+#endturn {
+  font-weight: 700;
+  background: #4a4420;
+  border-color: #8b7f3a;
+}
+
+#banner {
+  position: absolute;
+  top: 22%;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  text-shadow: 0 2px 14px #000;
+  opacity: 0;
+  transition: opacity 0.18s;
+  pointer-events: none;
+}
+#banner.show {
+  opacity: 1;
+}
+
+#tip {
+  position: absolute;
+  min-width: 190px;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  pointer-events: none;
+  display: none;
+  z-index: 5;
+}
+#tip .head {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  font-weight: 700;
+}
+#tip .chance {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+#tip .sub {
+  color: var(--dim);
+  font-size: 11px;
+}
+#tip table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 5px 0;
+  font-size: 11.5px;
+}
+#tip td:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+#tip .pos {
+  color: var(--good);
+}
+#tip .neg {
+  color: #f08f85;
+}
+#tip .warn {
+  color: var(--bad);
+  font-weight: 700;
+}
+
+#bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 10px 12px;
+  pointer-events: none;
+}
+#bottom > * {
+  pointer-events: auto;
+}
+#mercs {
+  display: flex;
+  gap: 6px;
+}
+.merc {
+  width: 150px;
+  padding: 7px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--c);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.merc.sel {
+  border-color: var(--accent);
+  border-left-color: var(--c);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.merc.dead {
+  opacity: 0.4;
+}
+.merc.locked {
+  opacity: 0.6;
+}
+.merc .n {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+}
+.merc .n span {
+  color: var(--dim);
+  font-weight: 500;
+  font-size: 11px;
+}
+.merc .bar {
+  height: 5px;
+  background: #1a1f18;
+  border-radius: 3px;
+  margin: 4px 0 2px;
+  overflow: hidden;
+}
+.merc .bar i {
+  display: block;
+  height: 100%;
+}
+.merc .row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.merc .row b {
+  color: var(--ink);
+}
+.merc .ap b {
+  color: var(--accent);
+  font-size: 13px;
+}
+#actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-width: 420px;
+}
+#log {
+  margin-left: auto;
+  width: 300px;
+  max-height: 132px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 7px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+#log div {
+  color: var(--dim);
+}
+#log div:last-child {
+  color: var(--ink);
+}
+#log .say {
+  font-style: italic;
+}
+#log .bad {
+  color: #f08f85;
+}
+#log .good {
+  color: var(--good);
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(6, 8, 7, 0.78);
+  z-index: 10;
+  padding: 16px;
+}
+.overlay.hidden {
+  display: none;
+}
+.card {
+  max-width: 640px;
+  padding: 22px 26px;
+  background: #171c17;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.card h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  letter-spacing: 0.06em;
+}
+.card p {
+  color: #c9d0bf;
+  font-size: 14px;
+  margin: 0 0 14px;
+}
+.card .cols {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.card ul {
+  flex: 1 1 250px;
+  margin: 0 0 16px;
+  padding-left: 16px;
+  color: var(--dim);
+}
+.card li {
+  margin: 3px 0;
+}
+.card b {
+  color: var(--ink);
+}
+.card button {
+  font-weight: 700;
+  padding: 9px 22px;
+  background: #4a4420;
+  border-color: #8b7f3a;
+}
+
+@media (max-width: 900px) {
+  #log {
+    display: none;
+  }
+  .merc {
+    width: 104px;
+  }
+  .brand span {
+    display: none;
+  }
+}
