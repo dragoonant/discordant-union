@@ -78,6 +78,7 @@ export interface Unit {
   /** HP lost at the start of each turn until bandaged. */
   bleed: number;
   legWounds: number;
+  kills: number;
   alive: boolean;
   ai?: AIState;
 }

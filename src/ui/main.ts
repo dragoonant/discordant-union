@@ -1,15 +1,17 @@
 import './style.css';
 import { hitChance, MAX_AIM } from '../sim/combat';
-import { Bark, barkLine, BUDGET, DEFAULT_SQUAD, mercByName, MERCS, SQUAD_SIZE } from '../data/mercs';
+import { BattleReport, Campaign, MAX_SQUAD, WAGE } from '../campaign/campaign';
+import { Bark, barkLine, mercByName, MERCS } from '../data/mercs';
 import { aidCost, DROP_AP, Game, GRENADE_AP, grenadeRange, PICKUP_AP, STANCE_AP, SWAP_AP, WEAR_AP } from '../sim/game';
 import { def, grenades, ITEMS, itemLabel, PACK_SLOTS, spareRounds } from '../sim/items';
 import { computeReach, findPath } from '../sim/path';
-import { createDepotScenario } from '../sim/scenario';
+import { GameMap } from '../sim/map';
 import { moraleWord, TRAITS } from '../sim/traits';
 import { BodyPart, facingTo, GameEvent, Point, Stance, Unit } from '../sim/types';
 import { initAudio, sfx, toggleMute } from './audio';
 import { portrait } from './portrait';
 import { Renderer, UIView } from './render';
+import { renderStrategic, StratView } from './strategic';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('view');
@@ -39,7 +41,10 @@ let reachKey = '';
 let started = false;
 let helpSeen = false;
 let invOpen = false;
-const hired = new Set<string>(DEFAULT_SQUAD);
+let campaign: Campaign;
+let retreatArmed = false;
+const strat: StratView = { selected: 'A4', report: null, confirmDismiss: '', confirmNew: false };
+const SAVE_KEY = 'discordant-union-campaign';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const selected = (): Unit | undefined => game.units[ui.selectedId];
@@ -218,15 +223,18 @@ async function present(ev: GameEvent): Promise<void> {
         await showBanner('ENEMY TURN', '#ff8a7a', 450);
       }
       return;
-    case 'end':
+    case 'end': {
       await sleep(700);
-      $('end-title').textContent = ev.winner === 'player' ? 'Depot secured' : 'Wiped out';
+      const mine = g.units.filter((u) => u.side === 'player');
+      const up = mine.filter((u) => u.alive).length;
+      $('end-title').textContent = ev.winner === 'player' ? 'The field is yours' : 'Wiped out';
       $('end-text').textContent =
         ev.winner === 'player'
-          ? `All eight down in ${g.turn} turns, with ${g.alive('player').length} of ${g.units.filter((u) => u.side === 'player').length} mercs still standing.`
+          ? `Every hostile is down after ${g.turn} turns. ${up} of ${mine.length} of your people walk away.`
           : 'Nobody walked out. Slow down, use cover, and keep some AP back for their turn.';
       $('end').classList.remove('hidden');
       return;
+    }
   }
 }
 
@@ -302,7 +310,7 @@ function renderTip() {
 function renderHud() {
   const g = game;
   const u = selected();
-  const stamp = [g.version, ui.selectedId, ui.mode, ui.burst, ui.part, g.busy, g.awaitingPlayer, invOpen].join('|');
+  const stamp = [g.version, ui.selectedId, ui.mode, ui.burst, ui.part, g.busy, g.awaitingPlayer, invOpen, retreatArmed].join('|');
   if (stamp === hudStamp) return;
   hudStamp = stamp;
 
@@ -313,6 +321,11 @@ function renderHud() {
   const end = $<HTMLButtonElement>('endturn');
   end.textContent = g.awaitingPlayer ? 'Resume' : 'End turn';
   end.disabled = g.over || g.busy || (!g.awaitingPlayer && g.active !== 'player');
+  const ret = $<HTMLButtonElement>('retreat-btn');
+  if (!g.canRetreat()) retreatArmed = false;
+  ret.disabled = !g.canRetreat();
+  ret.textContent = retreatArmed ? 'Confirm retreat' : 'Retreat';
+  ret.classList.toggle('on', retreatArmed);
 
   $('mercs').innerHTML = g.units
     .filter((m) => m.side === 'player')
@@ -552,62 +565,175 @@ document.addEventListener('click', (e) => {
   else if (el.dataset.inv) doInv(el.dataset.inv);
   else if (el.dataset.hire) toggleHire(el.dataset.hire);
 });
+$('strat').addEventListener('click', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-sector],[data-s]');
+  if (!el) return;
+  if (el.dataset.s) return stratAction(el.dataset.s);
+  // a second click on a reachable sector marches there
+  const id = el.dataset.sector!;
+  if (strat.selected === id && campaign.canTravel(id)) return stratAction('travel');
+  strat.selected = id;
+  renderStrategic($('strat'), campaign, strat);
+});
 $('endturn').addEventListener('click', () => doAction('endturn'));
 $('help-btn').addEventListener('click', () => $('help').classList.toggle('hidden'));
 $('mute-btn').addEventListener('click', () => $('mute-btn').classList.toggle('on', !toggleMute()));
 $('begin').addEventListener('click', () => $('help').classList.add('hidden'));
-$('restart').addEventListener('click', () => showRoster());
-$('deploy').addEventListener('click', () => deploy());
+$('restart').addEventListener('click', () => endBattle());
+$('deploy').addEventListener('click', () => showStrat());
+$('retreat-btn').addEventListener('click', () => {
+  if (!game.canRetreat()) return;
+  if (!retreatArmed) {
+    retreatArmed = true;
+    return;
+  }
+  if (game.retreat()) endBattle();
+});
 
-// ---------- hiring ----------
+// ---------- campaign ----------
 
-const spent = () => MERCS.filter((m) => hired.has(m.id)).reduce((n, m) => n + m.fee, 0);
 const money = (n: number) => '$' + n.toLocaleString('en-US');
 
-function toggleHire(id: string) {
-  if (hired.has(id)) hired.delete(id);
-  else if (hired.size < SQUAD_SIZE) hired.add(id);
-  sfx.click();
-  renderRoster();
+function saveCampaign() {
+  try {
+    localStorage.setItem(SAVE_KEY, campaign.save());
+  } catch {
+    // storage is unavailable here: the campaign simply lasts as long as the page does
+  }
+}
+function loadCampaign(): Campaign | null {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    return raw ? Campaign.load(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 function renderRoster() {
-  const left = BUDGET - spent();
-  $('budget').innerHTML = `Hired <b>${hired.size}</b> of ${SQUAD_SIZE}<br>Left <b class="${left < 0 ? 'over' : ''}">${money(left)}</b> of ${money(BUDGET)}`;
-  $<HTMLButtonElement>('deploy').disabled = hired.size === 0 || left < 0;
+  const c = campaign;
+  $('budget').innerHTML = `Cash <b>${money(c.cash)}</b><br>Squad <b>${c.squad.length}</b> of ${MAX_SQUAD}`;
   $('roster-grid').innerHTML = MERCS.map((m) => {
     const s = m.spec.stats;
+    const mine = c.squad.some((u) => u.name === m.name);
+    const why = c.hireProblem(m.id);
     const gear = [ITEMS[m.spec.weapon].name, m.spec.vest && ITEMS[m.spec.vest].name, m.spec.helmet && 'helmet', ...(m.spec.pack ?? []).filter(([id]) => id === 'grenade' || (id === 'medkit' && m.spec.traits?.includes('surgeon'))).map(([id, n]) => (id === 'grenade' ? `${n} grenade${n > 1 ? 's' : ''}` : 'surgical kit'))].filter(Boolean).join(', ');
     const feels = [m.spec.likes?.length ? `Likes <b>${m.spec.likes.join(', ')}</b>` : '', m.spec.dislikes?.length ? `Can't stand <b>${m.spec.dislikes.join(', ')}</b>` : ''].filter(Boolean).join(' · ');
-    return `<button class="hirecard ${hired.has(m.id) ? 'in' : ''}" style="--c:${m.color}" data-hire="${m.id}" aria-pressed="${hired.has(m.id)}">
-      <div class="who">${portrait(m)}<div><div class="nm">${esc(m.name)}</div><div class="sub">${esc(m.fullName)} · ${m.age}<br>${esc(m.role)}, ${esc(m.from)}</div></div><div class="fee"><span>${hired.has(m.id) ? 'HIRED' : ''}</span>${money(m.fee)}</div></div>
+    const tag = mine ? 'HIRED' : c.fallen.includes(m.name) ? 'KILLED' : '';
+    return `<button class="hirecard ${mine ? 'in' : ''}" style="--c:${m.color}" data-hire="${m.id}" ${why ? 'disabled' : ''} title="${esc(why ?? `Hire ${m.name}`)}">
+      <div class="who">${portrait(m)}<div><div class="nm">${esc(m.name)}</div><div class="sub">${esc(m.fullName)} · ${m.age}<br>${esc(m.role)}, ${esc(m.from)}</div></div><div class="fee"><span>${tag}</span>${money(m.fee)}<div class="sub">+${money(Math.round(m.fee * WAGE))}/day</div></div></div>
       <div class="statline"><span><b>${m.spec.hp}</b>HP</span><span><b>${s.agility}</b>AGI</span><span><b>${s.dexterity}</b>DEX</span><span><b>${s.marksmanship}</b>MRK</span><span><b>${s.medical}</b>MED</span><span><b>${s.level}</b>LVL</span></div>
       <div class="chips">${(m.spec.traits ?? []).map((t) => `<span class="chip ${TRAITS[t].bad ? 'bad' : ''}" title="${esc(TRAITS[t].desc)}">${TRAITS[t].name}</span>`).join('')}</div>
       <div class="bio">${esc(m.bio)}</div>
-      <div class="meta"><b>${esc(gear)}</b>${feels ? '<br>' + feels : ''}</div>
+      <div class="meta"><b>${esc(gear)}</b>${feels ? '<br>' + feels : ''}${why && !mine ? `<br>${esc(why)}` : ''}</div>
     </button>`;
   }).join('');
 }
 
+function toggleHire(id: string) {
+  if (!campaign.hire(id)) return;
+  initAudio();
+  sfx.click();
+  saveCampaign();
+  renderRoster();
+}
+
 function showRoster() {
-  started = false;
-  $('end').classList.add('hidden');
   $('roster').classList.remove('hidden');
   renderRoster();
 }
 
-function deploy() {
-  if (!hired.size || spent() > BUDGET) return;
-  initAudio();
+function showStrat(report: BattleReport | null = strat.report) {
+  started = false;
+  invOpen = false;
+  strat.report = report;
+  strat.selected = campaign.squadAt;
   $('roster').classList.add('hidden');
-  newGame();
+  $('end').classList.add('hidden');
+  $('help').classList.add('hidden');
+  $('strat').classList.remove('hidden');
+  renderStrategic($('strat'), campaign, strat);
+}
+
+function stratAction(a: string) {
+  const c = campaign;
+  const [verb, arg] = a.split(':');
+  initAudio();
+  sfx.click();
+  if (verb !== 'dismiss') strat.confirmDismiss = '';
+  if (verb !== 'new') strat.confirmNew = false;
+  if (verb !== 'fight' && verb !== 'hire' && verb !== 'new' && verb !== 'dismiss') strat.report = null;
+  switch (verb) {
+    case 'travel':
+      c.travel(strat.selected);
+      strat.selected = c.squadAt;
+      break;
+    case 'rest':
+      c.wait(+arg);
+      break;
+    case 'train':
+      c.trainMilitia();
+      break;
+    case 'resupply':
+      c.resupply();
+      break;
+    case 'hire':
+      return showRoster();
+    case 'fight':
+      return startBattle();
+    case 'dismiss':
+      if (strat.confirmDismiss === arg) {
+        c.dismiss(arg);
+        strat.confirmDismiss = '';
+      } else strat.confirmDismiss = arg;
+      break;
+    case 'new':
+      if (!strat.confirmNew) strat.confirmNew = true;
+      else {
+        strat.confirmNew = false;
+        campaign = new Campaign((Math.random() * 2 ** 31) | 0);
+        saveCampaign();
+        showStrat(null);
+        return showRoster();
+      }
+      break;
+  }
+  saveCampaign();
+  renderStrategic($('strat'), campaign, strat);
+}
+
+function startBattle() {
+  if (!campaign.pending) return;
+  const p = campaign.pending;
+  game = new Game(campaign.startBattle(), (Math.random() * 2 ** 31) | 0);
+  game.onEvent = present;
+  Object.assign(window, { game, __view: view, campaign }); // handy in the console and for automated play
+  ui.mode = 'normal';
+  ui.aim = 0;
+  hudStamp = '';
+  retreatArmed = false;
+  logEl.innerHTML = '';
+  $('strat').classList.add('hidden');
+  $('place').textContent = game.name;
+  const mercs = game.alive('player');
+  ui.selectedId = mercs[0].id;
+  view.resize();
+  view.centerOn(mercs[0].x + 0.5, mercs[0].y + 0.5);
   started = true;
+  log(p.defend ? `${p.enemies} of them, coming in fast. Hold ${game.name}.` : `${game.name}. ${p.enemies} hostiles, and they have not seen you.`);
   if (!helpSeen) {
     helpSeen = true;
     $('help').classList.remove('hidden');
   }
-  const mercs = game.alive('player');
   say(mercs[Math.floor(Math.random() * mercs.length)], 'deploy');
+}
+
+function endBattle() {
+  if (!campaign.pending) return;
+  started = false;
+  const report = campaign.finishBattle(game);
+  saveCampaign();
+  showStrat(report);
 }
 
 const KEYS: Record<string, string> = { s: 'stand', c: 'crouch', p: 'prone', r: 'reload', b: 'burst', g: 'grenade', l: 'look', t: 'part', f: 'aid', i: 'inv', enter: 'endturn' };
@@ -649,22 +775,6 @@ window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 window.addEventListener('blur', () => keys.clear());
 window.addEventListener('resize', () => view.resize());
 
-function newGame() {
-  const squad = MERCS.filter((m) => hired.has(m.id)).map((m) => m.spec);
-  game = new Game(createDepotScenario(squad), (Math.random() * 2 ** 31) | 0);
-  game.onEvent = present;
-  ui.selectedId = 0;
-  ui.mode = 'normal';
-  ui.aim = 0;
-  hudStamp = '';
-  logEl.innerHTML = '';
-  $('end').classList.add('hidden');
-  view.resize();
-  view.centerOn(9, 19);
-  log(`${['None', 'One', 'Two', 'Three', 'Four'][game.alive('player').length]} in. Eight to find.`);
-  Object.assign(window, { game, __view: view }); // handy in the console and for automated play
-}
-
 function frame() {
   const step = 14;
   if (keys.has('arrowleft')) view.pan(step, 0);
@@ -691,6 +801,9 @@ function frame() {
 }
 
 $('mute-btn').classList.add('on');
-newGame();
-showRoster();
+game = new Game({ name: '', map: new GameMap(4, 4), units: [] }, 1); // an empty field until the first battle
+campaign = loadCampaign() ?? new Campaign((Math.random() * 2 ** 31) | 0);
+Object.assign(window, { game, __view: view, campaign });
+showStrat(null);
+if (!campaign.squad.length && !campaign.over && campaign.day === 1) showRoster();
 requestAnimationFrame(frame);

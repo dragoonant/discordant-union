@@ -56,6 +56,7 @@ export function makeUnit(id: number, s: UnitSpec): Unit {
     morale: 60,
     bleed: 0,
     legWounds: 0,
+    kills: 0,
     alive: true,
     ai: s.side === 'enemy' ? { role: 'hunter', mode: 'idle', routeIdx: 0, patrolTurn: 0, ...s.ai } : undefined,
   };

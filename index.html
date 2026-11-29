@@ -10,9 +10,10 @@
       <canvas id="view"></canvas>
 
       <header id="top">
-        <div class="brand">DISCORDANT UNION <span>Depot Raid</span></div>
+        <div class="brand">DISCORDANT UNION <span id="place"></span></div>
         <div id="status"></div>
         <div class="top-right">
+          <button id="retreat-btn" title="Pull the squad out. Only possible when no enemy can see you.">Retreat</button>
           <button id="mute-btn" title="Sound on/off (M)">♪</button>
           <button id="help-btn" title="Controls (H)">?</button>
           <button id="endturn">End turn</button>
@@ -55,19 +56,21 @@
         </div>
       </div>
 
-      <div id="roster" class="overlay">
+      <div id="strat" class="screen hidden"></div>
+
+      <div id="roster" class="overlay hidden">
         <div class="card wide">
           <div class="roster-head">
             <div>
-              <h1>Depot Raid</h1>
+              <h1>Mercenaries for hire</h1>
               <p>
-                Eight men guard a supply depot across the road. They do not know anyone is coming.
-                Hire up to four and go and take it from them.
+                The signing fee is paid up front, then a wage every midnight for as long as they stay.
+                Up to four at a time. The dead do not come back.
               </p>
             </div>
             <div class="hire">
               <div id="budget"></div>
-              <button id="deploy">Deploy</button>
+              <button id="deploy">Done</button>
             </div>
           </div>
           <div id="roster-grid"></div>
@@ -78,7 +81,7 @@
         <div class="card">
           <h1 id="end-title"></h1>
           <p id="end-text"></p>
-          <button id="restart">Back to hiring</button>
+          <button id="restart">Back to the map</button>
         </div>
       </div>
     </div>

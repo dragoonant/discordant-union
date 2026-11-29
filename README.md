@@ -3,9 +3,10 @@
 A turn-based squad tactics game for the browser, in the tradition of the late-90s mercenary classics:
 deep simulation, mercs with personality, and an interface that shows its working.
 
-## Status: steps 1 and 2 of 4
+## Status: steps 1 to 3 of 4
 
-One scenario, **Depot Raid**: hire up to four mercs from a roster of eight and take a depot from eight guards.
+A small open campaign: land in the Halden Valley, hire a squad, and take twenty sectors' worth of
+country back from General Orsk, ending at his fort.
 
 Tactical combat (step 1):
 
@@ -27,6 +28,15 @@ Mercs and gear (step 2):
 - Wounds bleed every turn until bandaged; a trained medic does it faster and better
 - Sound effects, synthesized in the browser
 
+Strategic layer (step 3):
+
+- A 5 by 4 sector map: towns, mines, a depot, checkpoints, woodland, farms and the fort
+- March between sectors as time passes; walking into a garrison starts a battle on ground built for that kind of place
+- Money matters: signing fees, daily wages, income from what you hold, and mercs who walk out unpaid
+- Train militia to hold what you take; enemy columns march out of the fort to take it back
+- Wounds heal with rest, kills make mercs better, the dead stay dead
+- Retreat from a fight that is going wrong; the campaign is saved in the browser between visits
+
 ## Run it
 
 ```
@@ -39,9 +49,10 @@ npm run build    # single self-contained dist/index.html
 ## Layout
 
 - `src/data/` is the merc roster and their lines
-- `src/sim/` is the rules, with no browser code: map, line of sight, pathfinding, combat, AI, turn and interrupt flow
-- `src/ui/` is the isometric canvas renderer, HUD and input
-- `tests/` drives the simulation directly
+- `src/sim/` is the tactical rules, with no browser code: map, line of sight, pathfinding, combat, AI, turn and interrupt flow, battle map generator
+- `src/campaign/` is the strategic rules: the world, time, money, enemy columns, battle results
+- `src/ui/` is the isometric canvas renderer, the strategic map, HUD and input
+- `tests/` drives the rules directly
 
 ## Design pillars
 
@@ -55,5 +66,4 @@ npm run build    # single self-contained dist/index.html
 
 ## Next
 
-3. Strategic layer: sector map, hiring, income, counterattacks
-4. Campaign content
+4. Campaign content: townspeople and quests, shops, more weapons and enemies, night, a proper ending

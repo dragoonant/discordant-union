@@ -175,6 +175,18 @@ export class Game {
       .sort((a, b) => b.bleed - a.bleed);
   }
 
+  /** Pulling out is only possible on your own turn while no enemy has eyes on the squad. */
+  canRetreat(): boolean {
+    return !this.over && !this.busy && this.active === 'player' && !this.interrupt && this.seen.enemy.size === 0;
+  }
+  retreat(): boolean {
+    if (!this.canRetreat()) return false;
+    this.over = true;
+    this.winner = null;
+    this.version++;
+    return true;
+  }
+
   /** Ends the player's turn, or their interrupt if one is in progress. */
   async endTurn(): Promise<void> {
     if (this.over) return;
@@ -431,6 +443,7 @@ export class Game {
     t.vest = t.helmet = null;
     this.refreshSight();
 
+    if (by && by.side !== t.side) by.kills++;
     const reacts: GameEvent[] = [];
     for (const m of this.alive('player')) {
       if (t.side === 'player') {
