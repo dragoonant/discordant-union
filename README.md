@@ -3,7 +3,7 @@
 A turn-based squad tactics game for the browser, in the tradition of the late-90s mercenary classics:
 deep simulation, mercs with personality, and an interface that shows its working.
 
-## Status: all four planned steps
+## Status: all four planned steps, plus the laptop
 
 A small open campaign: land in the Halden Valley, hire a squad, and take twenty sectors' worth of
 country back from General Orsk, ending at his fort.
@@ -47,6 +47,14 @@ Campaign content (step 4):
 - New enemies: grenadiers who use their grenades, machine gunners, and General Orsk himself at the fort
 - Squads of up to six, an opening briefing, and an ending written from how your campaign actually went
 
+The laptop and you (step 5):
+
+- **S.E.L.F.**, the Standard Evaluation for Licensed Freelancers: put yourself in the squad. Name, callsign and face, a six-question personality test that decides one talent and one flaw, a pool of points to spend on aptitudes, and a starting kit
+- Your character draws no wage and cannot be paid off, but **if they die the contract dies with them**. The battle that killed them can be fought again
+- A field laptop that runs the business side: mail, the Halberd Register for hiring, Kessler & Daughter mail order, accounts and personnel files
+- Mail order costs a quarter more than a shop and takes a day to arrive, at the Landing or any town you hold
+- Sector stores: collect deliveries, and pass gear from one merc to another
+
 ## Run it
 
 ```
@@ -60,8 +68,8 @@ npm run build    # single self-contained dist/index.html
 
 - `src/data/` is the merc roster and their lines
 - `src/sim/` is the tactical rules, with no browser code: map, line of sight, pathfinding, combat, AI, turn and interrupt flow, battle map generator
-- `src/campaign/` is the strategic rules: the world, time, money, enemy columns, battle results
-- `src/ui/` is the isometric canvas renderer, the strategic map, HUD and input
+- `src/campaign/` is the strategic rules: the world, time, money, enemy columns, battle results, the player's profile, mail and mail order
+- `src/ui/` is the isometric canvas renderer, the strategic map, the laptop, HUD and input
 - `tests/` drives the rules directly
 
 ## Design pillars

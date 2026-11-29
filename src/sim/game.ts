@@ -725,9 +725,11 @@ export class Game {
     if (this.over) return;
     const p = this.alive('player').length;
     const e = this.alive('enemy').length;
-    if (p && e) return;
+    // the squad does not fight on without the one who signed the contract
+    const leaderDown = this.units.some((u) => u.side === 'player' && u.vip && !u.alive);
+    if (p && e && !leaderDown) return;
     this.over = true;
-    this.winner = p ? 'player' : 'enemy';
+    this.winner = p && !leaderDown ? 'player' : 'enemy';
     await this.emit({ type: 'end', winner: this.winner });
     const r = this.resume;
     this.resume = null;

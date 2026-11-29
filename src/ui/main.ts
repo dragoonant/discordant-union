@@ -1,8 +1,9 @@
 import './style.css';
 import { hitChance, MAX_AIM } from '../sim/combat';
-import { BattleReport, Campaign, MAX_SQUAD, wageOf } from '../campaign/campaign';
+import { BattleReport, Campaign } from '../campaign/campaign';
 import { BRIEFING, epilogue } from '../campaign/ending';
-import { Bark, barkLine, mercByName, MERCS } from '../data/mercs';
+import { Bark, barkLine } from '../data/mercs';
+import { sectorDef } from '../campaign/world';
 import { aidCost, DROP_AP, Game, GRENADE_AP, grenadeRange, PICKUP_AP, STANCE_AP, SWAP_AP, WEAR_AP } from '../sim/game';
 import { def, grenades, ITEMS, itemLabel, PACK_SLOTS, sellValue, spareRounds } from '../sim/items';
 import { computeReach, findPath } from '../sim/path';
@@ -10,6 +11,7 @@ import { GameMap } from '../sim/map';
 import { moraleWord, TRAITS } from '../sim/traits';
 import { BodyPart, facingTo, GameEvent, Point, Stance, Step, Unit } from '../sim/types';
 import { initAudio, sfx, toggleMute } from './audio';
+import { LapApp, lapAction, lapInput, newLapView, renderLaptop } from './laptop';
 import { portrait } from './portrait';
 import { Renderer, UIView } from './render';
 import { renderStrategic, StratView } from './strategic';
@@ -44,8 +46,11 @@ let helpSeen = false;
 let invOpen = false;
 let campaign: Campaign;
 let retreatArmed = false;
-const strat: StratView = { selected: 'A4', report: null, confirmDismiss: '', confirmNew: false };
+const strat: StratView = { selected: 'A4', report: null, confirmDismiss: '', confirmNew: false, canRetry: false };
 const SAVE_KEY = 'discordant-union-campaign';
+/** The campaign as it stood when the last battle began, in case that battle kills the player's character. */
+const BATTLE_KEY = SAVE_KEY + '-battle';
+let lap = newLapView();
 let shopMerc = '';
 
 /** True on phones and tablets, where there is no hover and no right button. */
@@ -64,7 +69,7 @@ function log(text: string, cls = '') {
 
 function say(u: Unit, kind: Bark, chance = 1, about?: string) {
   if (u.side !== 'player' || !u.alive || Math.random() > chance) return;
-  const line = barkLine(u.name, kind, about);
+  const line = barkLine(campaign.def(u.name), kind, about);
   if (!line) return;
   view.say(u.id, line);
   log(`${u.name}: "${line}"`, 'say');
@@ -231,11 +236,15 @@ async function present(ev: GameEvent): Promise<void> {
       await sleep(700);
       const mine = g.units.filter((u) => u.side === 'player');
       const up = mine.filter((u) => u.alive).length;
-      $('end-title').textContent = ev.winner === 'player' ? 'The field is yours' : 'Wiped out';
+      const you = mine.find((u) => u.vip);
+      const youDown = !!you && !you.alive;
+      $('end-title').textContent = ev.winner === 'player' ? 'The field is yours' : youDown ? `${you.name} is down` : 'Wiped out';
       $('end-text').textContent =
         ev.winner === 'player'
           ? `Every hostile is down after ${g.turn} turns. ${up} of ${mine.length} of your people walk away.`
-          : 'Nobody walked out. Slow down, use cover, and keep some AP back for their turn.';
+          : youDown
+            ? 'That was you. The contract was in your name, and nobody fights on for a dead paymaster. Keep yourself behind cover and behind your people.'
+            : 'Nobody walked out. Slow down, use cover, and keep some AP back for their turn.';
       $('end').classList.remove('hidden');
       return;
     }
@@ -341,7 +350,7 @@ function renderHud() {
       const cls = ['merc', m.id === ui.selectedId ? 'sel' : '', m.alive ? '' : 'dead', m.alive && !g.canControl(m) ? 'locked' : ''].join(' ');
       const hpCol = f > 0.6 ? 'var(--good)' : f > 0.3 ? 'var(--warn)' : 'var(--bad)';
       return `<div class="${cls}" style="--c:${m.color}" data-merc="${m.id}">
-        <div class="n">${i + 1} ${esc(m.name)} <span>${esc(m.kind)}</span></div>
+        <div class="n">${i + 1} ${m.vip ? '<i class="star" title="This is you. If you die, the contract is over.">★</i> ' : ''}${esc(m.name)} <span>${esc(m.kind)}</span></div>
         <div class="bar"><i style="width:${f * 100}%;background:${hpCol}"></i></div>
         ${
           m.alive
@@ -379,7 +388,7 @@ function renderInv(u: Unit | undefined, can: boolean) {
   const el = $('inv');
   el.hidden = !invOpen || !u || !started;
   if (el.hidden || !u) return;
-  const m = mercByName(u.name);
+  const m = campaign.def(u.name);
   const b = (action: string, label: string, ap: number, ok = true) => `<button data-inv="${action}" ${can && ok && u.ap >= ap ? '' : 'disabled'}>${label} <kbd>${ap}</kbd></button>`;
   const full = u.pack.length >= PACK_SLOTS;
   const pack = u.pack
@@ -657,6 +666,19 @@ document.addEventListener('click', (e) => {
   else if (el.dataset.inv) doInv(el.dataset.inv);
   else if (el.dataset.hire) toggleHire(el.dataset.hire);
 });
+$('laptop').addEventListener('click', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-l]');
+  if (!el) return;
+  initAudio();
+  sfx.click();
+  if (lapAction(campaign, lap, el.dataset.l!) === 'close') return showStrat();
+  saveCampaign();
+  renderLaptop($('laptop'), campaign, lap);
+});
+$('laptop').addEventListener('input', (e) => {
+  const el = e.target as HTMLInputElement;
+  if (el.dataset.f) lapInput($('laptop'), lap, el.dataset.f, el.value);
+});
 $('shop').addEventListener('click', (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>('[data-shop]');
   if (el) shopAction(el.dataset.shop!);
@@ -681,7 +703,6 @@ $('help-btn').addEventListener('click', () => $('help').classList.toggle('hidden
 $('mute-btn').addEventListener('click', () => $('mute-btn').classList.toggle('on', !toggleMute()));
 $('begin').addEventListener('click', () => $('help').classList.add('hidden'));
 $('restart').addEventListener('click', () => endBattle());
-$('deploy').addEventListener('click', () => showStrat());
 $('retreat-btn').addEventListener('click', () => {
   if (!game.canRetreat()) return;
   if (!retreatArmed) {
@@ -695,53 +716,39 @@ $('retreat-btn').addEventListener('click', () => {
 
 const money = (n: number) => '$' + n.toLocaleString('en-US');
 
-function saveCampaign() {
+function saveCampaign(key = SAVE_KEY) {
   try {
-    localStorage.setItem(SAVE_KEY, campaign.save());
+    localStorage.setItem(key, campaign.save());
   } catch {
     // storage is unavailable here: the campaign simply lasts as long as the page does
   }
 }
-function loadCampaign(): Campaign | null {
+function loadCampaign(key = SAVE_KEY): Campaign | null {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? Campaign.load(raw) : null;
   } catch {
     return null;
   }
 }
 
-function renderRoster() {
-  const c = campaign;
-  $('budget').innerHTML = `Cash <b>${money(c.cash)}</b><br>Squad <b>${c.squad.length}</b> of ${MAX_SQUAD}`;
-  $('roster-grid').innerHTML = MERCS.filter((m) => !m.locked || c.unlocked.includes(m.id)).map((m) => {
-    const s = m.spec.stats;
-    const mine = c.squad.some((u) => u.name === m.name);
-    const why = c.hireProblem(m.id);
-    const gear = [ITEMS[m.spec.weapon].name, m.spec.vest && ITEMS[m.spec.vest].name, m.spec.helmet && 'helmet', ...(m.spec.pack ?? []).filter(([id]) => id === 'grenade' || (id === 'medkit' && m.spec.traits?.includes('surgeon'))).map(([id, n]) => (id === 'grenade' ? `${n} grenade${n > 1 ? 's' : ''}` : 'surgical kit'))].filter(Boolean).join(', ');
-    const feels = [m.spec.likes?.length ? `Likes <b>${m.spec.likes.join(', ')}</b>` : '', m.spec.dislikes?.length ? `Can't stand <b>${m.spec.dislikes.join(', ')}</b>` : ''].filter(Boolean).join(' · ');
-    const tag = mine ? 'HIRED' : c.fallen.includes(m.name) ? 'KILLED' : '';
-    return `<button class="hirecard ${mine ? 'in' : ''}" style="--c:${m.color}" data-hire="${m.id}" ${why ? 'disabled' : ''} title="${esc(why ?? `Hire ${m.name}`)}">
-      <div class="who">${portrait(m)}<div><div class="nm">${esc(m.name)}</div><div class="sub">${esc(m.fullName)} · ${m.age}<br>${esc(m.role)}, ${esc(m.from)}</div></div><div class="fee"><span>${tag}</span>${money(m.fee)}<div class="sub">+${money(wageOf(m.name))}/day</div></div></div>
-      <div class="statline"><span><b>${m.spec.hp}</b>HP</span><span><b>${s.agility}</b>AGI</span><span><b>${s.dexterity}</b>DEX</span><span><b>${s.marksmanship}</b>MRK</span><span><b>${s.medical}</b>MED</span><span><b>${s.level}</b>LVL</span></div>
-      <div class="chips">${(m.spec.traits ?? []).map((t) => `<span class="chip ${TRAITS[t].bad ? 'bad' : ''}" title="${esc(TRAITS[t].desc)}">${TRAITS[t].name}</span>`).join('')}</div>
-      <div class="bio">${esc(m.bio)}</div>
-      <div class="meta"><b>${esc(gear)}</b>${feels ? '<br>' + feels : ''}${why && !mine ? `<br>${esc(why)}` : ''}</div>
-    </button>`;
-  }).join('');
-}
+/** Only the battle that killed the player's own character can be taken back. */
+const retryable = () => campaign.over === 'lost' && !!campaign.you && campaign.fallen.includes(campaign.you.name) && !!loadCampaign(BATTLE_KEY)?.pending;
 
 function toggleHire(id: string) {
   if (!campaign.hire(id)) return;
   initAudio();
   sfx.click();
   saveCampaign();
-  renderRoster();
+  renderLaptop($('laptop'), campaign, lap);
 }
 
-function showRoster() {
-  $('roster').classList.remove('hidden');
-  renderRoster();
+function showLaptop(app: LapApp = lap.app) {
+  lap.app = app;
+  lap.error = '';
+  $('strat').classList.add('hidden');
+  $('laptop').classList.remove('hidden');
+  renderLaptop($('laptop'), campaign, lap);
 }
 
 function showStrat(report: BattleReport | null = strat.report) {
@@ -749,7 +756,7 @@ function showStrat(report: BattleReport | null = strat.report) {
   invOpen = false;
   strat.report = report;
   strat.selected = campaign.squadAt;
-  $('roster').classList.add('hidden');
+  $('laptop').classList.add('hidden');
   $('end').classList.add('hidden');
   $('help').classList.add('hidden');
   $('strat').classList.remove('hidden');
@@ -763,7 +770,7 @@ function stratAction(a: string) {
   sfx.click();
   if (verb !== 'dismiss') strat.confirmDismiss = '';
   if (verb !== 'new') strat.confirmNew = false;
-  if (!['fight', 'hire', 'new', 'dismiss', 'shop', 'ending'].includes(verb)) strat.report = null;
+  if (!['fight', 'hire', 'new', 'dismiss', 'shop', 'ending', 'laptop', 'profile', 'retry'].includes(verb)) strat.report = null;
   switch (verb) {
     case 'travel':
       c.travel(strat.selected);
@@ -792,7 +799,20 @@ function stratAction(a: string) {
       c.resupply();
       break;
     case 'hire':
-      return showRoster();
+      return showLaptop('hire');
+    case 'laptop':
+      return showLaptop();
+    case 'profile':
+      return showLaptop('self');
+    case 'retry': {
+      const again = loadCampaign(BATTLE_KEY);
+      if (!again?.pending) return;
+      campaign = again;
+      Object.assign(window, { campaign });
+      strat.canRetry = false;
+      saveCampaign();
+      return showStrat(null);
+    }
     case 'fight':
       return startBattle();
     case 'dismiss':
@@ -806,9 +826,12 @@ function stratAction(a: string) {
       else {
         strat.confirmNew = false;
         campaign = new Campaign((Math.random() * 2 ** 31) | 0);
+        lap = newLapView();
+        Object.assign(window, { campaign });
+        strat.canRetry = false;
         saveCampaign();
         showStrat(null);
-        showRoster();
+        showLaptop('mail');
         return showStory('The Halden contract', BRIEFING);
       }
       break;
@@ -820,6 +843,7 @@ function stratAction(a: string) {
 function startBattle() {
   if (!campaign.pending) return;
   const p = campaign.pending;
+  saveCampaign(BATTLE_KEY);
   game = new Game(campaign.startBattle(), (Math.random() * 2 ** 31) | 0);
   game.onEvent = present;
   Object.assign(window, { game, __view: view, campaign }); // handy in the console and for automated play
@@ -832,6 +856,7 @@ function startBattle() {
   $('place').textContent = game.name;
   const mercs = game.alive('player');
   ui.selectedId = mercs[0].id;
+  $('laptop').classList.add('hidden');
   view.resize();
   view.centerOn(mercs[0].x + 0.5, mercs[0].y + 0.5);
   started = true;
@@ -849,6 +874,7 @@ function endBattle() {
   started = false;
   const report = campaign.finishBattle(game);
   saveCampaign();
+  strat.canRetry = retryable();
   showStrat(report);
   if (campaign.over === 'won') showStory(epilogue(campaign).title, epilogue(campaign).paragraphs);
 }
@@ -862,12 +888,15 @@ function showStory(title: string, paragraphs: string[]) {
 
 function showShop() {
   const shop = campaign.shop();
-  if (!shop) return;
+  if (!shop && !campaign.canStore()) return;
   if (!campaign.squad.some((u) => u.name === shopMerc)) shopMerc = campaign.squad[0].name;
   const u = campaign.squad.find((x) => x.name === shopMerc)!;
-  $('shop-name').textContent = shop.keeper;
+  $('shop-name').textContent = shop ? shop.keeper : `${sectorDef(campaign.squadAt).name} stores`;
+  $('shop-note').textContent = `${shop ? 'Bought goods go into the pack of whoever is selected. Merchants pay 40% for anything you bring them. ' : ''}Mail orders land in the stores, and anything a merc puts down there can be picked up by another.`;
   $('shop-cash').innerHTML = `Cash <b>${money(campaign.cash)}</b>`;
-  const stock = shop.stock.map((id) => {
+  const stack = (id: string) => ['ammo', 'grenade', 'medkit'].includes(ITEMS[id].kind) && u.pack.some((p) => p.id === id);
+  const stores = campaign.stashHere().map((it, i) => `<div class="srow"><div class="nm">${esc(itemLabel(it))}</div><button data-shop="take:${i}" ${u.pack.length >= PACK_SLOTS && !stack(it.id) ? 'disabled title="Pack is full"' : ''}>Take</button></div>`).join('');
+  const stock = (shop?.stock ?? []).map((id) => {
     const d = ITEMS[id];
     const cost = d.price * d.lot;
     const w = d.weapon;
@@ -878,9 +907,9 @@ function showShop() {
   const pack = u.pack.map((it, i) => {
     const k = def(it).kind;
     const use = k === 'weapon' ? `<button data-shop="equip:${i}">Use</button>` : k === 'vest' || k === 'helmet' ? `<button data-shop="equip:${i}">Wear</button>` : '';
-    return `<div class="srow"><div class="nm">${esc(itemLabel(it))}</div>${use}<span class="pr">${money(sellValue(it))}</span><button data-shop="sell:${i}">Sell</button></div>`;
+    return `<div class="srow"><div class="nm">${esc(itemLabel(it))}</div>${use}<button data-shop="stow:${i}">Store</button>${shop ? `<span class="pr">${money(sellValue(it))}</span><button data-shop="sell:${i}">Sell</button>` : ''}</div>`;
   }).join('');
-  $('shop-body').innerHTML = `<div><h4>For sale</h4>${stock}</div>
+  $('shop-body').innerHTML = `<div>${shop ? `<h4>For sale</h4>${stock}` : ''}<h4 ${shop ? 'style="margin-top:10px"' : ''}>In the stores here</h4>${stores || '<p class="note">Nothing. Orders from the laptop arrive here if you send them here.</p>'}</div>
     <div><div class="tabs">${campaign.squad.map((m) => `<button data-shop="who:${esc(m.name)}" class="${m.name === shopMerc ? 'on' : ''}">${esc(m.name)}</button>`).join('')}</div>
     <h4>${esc(u.name)} is using</h4><div class="srow"><div class="nm">${esc(u.weapon.name)} [${u.ammo}/${u.weapon.magSize}]<small>${u.weapon.caliber} · ${spareRounds(u)} spare rounds · ${u.vest ? esc(itemLabel(u.vest)) : 'no vest'} · ${u.helmet ? esc(itemLabel(u.helmet)) : 'no helmet'}</small></div></div>
     <h4 style="margin-top:10px">Pack ${u.pack.length}/${PACK_SLOTS}</h4>${pack || '<p class="note">Empty.</p>'}
@@ -895,6 +924,8 @@ function shopAction(a: string) {
   else if (verb === 'buy') campaign.buy(shopMerc, arg);
   else if (verb === 'sell') campaign.sell(shopMerc, +arg);
   else if (verb === 'equip') campaign.equip(shopMerc, +arg);
+  else if (verb === 'take') campaign.take(shopMerc, +arg);
+  else if (verb === 'stow') campaign.stow(shopMerc, +arg);
   saveCampaign();
   showShop();
 }
@@ -967,9 +998,10 @@ $('mute-btn').classList.add('on');
 game = new Game({ name: '', map: new GameMap(4, 4), units: [] }, 1); // an empty field until the first battle
 campaign = loadCampaign() ?? new Campaign((Math.random() * 2 ** 31) | 0);
 Object.assign(window, { game, __view: view, campaign });
+strat.canRetry = retryable();
 showStrat(null);
 if (!campaign.squad.length && !campaign.over && campaign.day === 1) {
-  showRoster();
+  showLaptop('mail');
   showStory('The Halden contract', BRIEFING);
 }
 requestAnimationFrame(frame);

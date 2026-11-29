@@ -1,4 +1,3 @@
-import { MERCS } from '../data/mercs';
 import type { Campaign } from './campaign';
 import { LOCALS } from './locals';
 import { WORLD } from './world';
@@ -22,7 +21,7 @@ export function epilogue(c: Campaign): { title: string; paragraphs: string[] } {
   );
   for (const l of LOCALS) if (l.job && c.locals[l.id] === 'done') out.push(l.job.epilogue);
   for (const u of c.squad) {
-    const m = MERCS.find((x) => x.name === u.name);
+    const m = c.def(u.name);
     if (m) out.push(m.epilogue);
   }
   if (c.fallen.length) out.push(`The council put a stone at the Landing. It has ${c.fallen.length === 1 ? 'one name' : c.fallen.length + ' names'} on it: ${c.fallen.join(', ')}.`);

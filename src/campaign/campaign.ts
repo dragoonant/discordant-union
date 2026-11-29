@@ -1,11 +1,13 @@
-import { MERCS } from '../data/mercs';
+import { MercDef, MERCS } from '../data/mercs';
 import type { Game, Scenario } from '../sim/game';
-import { addItem, ITEMS, sellValue, spareRounds } from '../sim/items';
+import { addItem, def as itemDef, itemLabel, ITEMS, sellValue, spareRounds } from '../sim/items';
 import { Rand, randInt, RNG } from '../sim/rng';
 import { makeUnit } from '../sim/scenario';
 import { BOSS, Edge, enemyForce, generateBattle } from '../sim/sectorgen';
-import { Unit } from '../sim/types';
+import { Item, Unit } from '../sim/types';
+import { BRIEFING } from './ending';
 import { CLINIC_COST, Local, LOCALS, localsAt, SHOPS } from './locals';
+import { buildProfile, draftProblem, PROFILE_FEE, ProfileDraft } from './profile';
 import { FORT, neighbours, route, sectorDef, START, WORLD } from './world';
 
 export const START_CASH = 15000;
@@ -17,6 +19,17 @@ export const RESUPPLY_COST = 350;
 export const TRAVEL_HOURS = 5;
 /** Daily wage as a share of the signing fee. */
 export const WAGE = 0.12;
+/** What the mail order house adds for flying it in. */
+export const MARKUP = 1.25;
+export const DELIVERY_HOURS = 24;
+/** The mail order catalogue. The gunsmith's back room is not in it. */
+export const CATALOGUE = ['pistol', 'spistol', 'revolver', 'smg', 'sawnoff', 'shotgun', 'carbine', 'rifle', 'a9mm', 'a357', 'a556', 'a762', 'a12g', 'grenade', 'medkit', 'flak', 'helmet'];
+export const orderPrice = (id: string) => Math.ceil((ITEMS[id].price * ITEMS[id].lot * MARKUP) / 5) * 5;
+/** How much of something one purchase is: a loaded weapon, armour in new condition, or a lot of consumables. */
+const lotOf = (id: string): Item => {
+  const d = ITEMS[id];
+  return { id, qty: d.kind === 'weapon' ? d.weapon!.magSize : d.kind === 'vest' || d.kind === 'helmet' ? 100 : d.lot };
+};
 
 export interface SectorState {
   owner: 'enemy' | 'player' | 'none';
@@ -48,19 +61,47 @@ export interface PendingBattle {
   groupId?: number;
 }
 
+export interface Mail {
+  id: number;
+  from: string;
+  subject: string;
+  body: string[];
+  /** The campaign clock when it arrived. */
+  when: string;
+  read: boolean;
+  /** Which laptop page it points the reader at, if any. */
+  link?: 'self' | 'hire' | 'store';
+}
+
+/** A mail order on its way. */
+export interface Shipment {
+  id: number;
+  to: string;
+  /** The hour it lands. */
+  due: number;
+  items: Item[];
+}
+
 export interface BattleReport {
   outcome: 'won' | 'lost' | 'retreat';
   sector: string;
   lines: string[];
 }
 
-const feeOf = (name: string) => MERCS.find((m) => m.name === name)!.fee;
-/** What a merc costs per day. */
+const feeOf = (name: string) => MERCS.find((m) => m.name === name)?.fee ?? 0;
+/** What a merc costs per day. The player's own character draws nothing. */
 export const wageOf = (name: string) => {
-  const m = MERCS.find((x) => x.name === name)!;
-  return m.wage ?? Math.round(m.fee * WAGE);
+  const m = MERCS.find((x) => x.name === name);
+  return m ? (m.wage ?? Math.round(m.fee * WAGE)) : 0;
 };
 export const isNight = (hour: number) => hour % 24 >= 20 || hour % 24 < 5;
+
+/** Adds to a pile with no limit on its size, merging rounds, grenades and dressings. */
+function pile(heap: Item[], it: Item) {
+  const same = ['ammo', 'grenade', 'medkit'].includes(itemDef(it).kind) ? heap.find((p) => p.id === it.id) : undefined;
+  if (same) same.qty += it.qty;
+  else heap.push({ ...it });
+}
 
 /** Which edge of the destination you arrive on when travelling between two neighbouring sectors. */
 function arrivalEdge(from: string, to: string): Edge {
@@ -86,6 +127,16 @@ export class Campaign {
   log: string[] = [];
   pending: PendingBattle | null = null;
   over: 'won' | 'lost' | null = null;
+  /** Why the contract ended, when it ended badly. */
+  lostWhy = '';
+  /** The player's own character, once the profile is on file. Stays on record if they die. */
+  you: MercDef | null = null;
+  mail: Mail[] = [];
+  shipments: Shipment[] = [];
+  /** Gear left lying in a sector you hold: delivered orders, and anything the squad put down. */
+  stash: Record<string, Item[]> = {};
+  private nextMail = 1;
+  private nextShipment = 1;
   /** Locals the squad has spoken to, and whether their job is done. */
   locals: Record<string, 'met' | 'done'> = {};
   /** Extra daily income earned by doing people favours. */
@@ -106,6 +157,10 @@ export class Campaign {
     this.sectors[START].owner = 'player';
     this.scout();
     this.note('You land in the Halden Valley with a contract and a cheque book.');
+    this.send('Halden Valley Council', 'Your contract', [...BRIEFING, 'The cheque book is yours until the General is gone or the money is. Ilse Brandt, for the council.']);
+    this.send('Halberd Register', 'Your account is open', ['Halberd keeps the books on freelance soldiers of good standing and bad reputation. Signing fee up front, wages at midnight, no refunds on either.', 'Our people join you at the Landing, or in any sector you hold.'], 'hire');
+    this.send('Kessler & Daughter', 'Catalogue enclosed', [`Small arms, ammunition and protective wear, flown to the Landing or to any town you hold within ${DELIVERY_HOURS} hours of payment.`, 'We do not ask what it is for. We do ask that you do not send it back.'], 'store');
+    this.send('S.E.L.F. Bureau', 'You are not yet on file', ['Our records show that you intend to command armed personnel in the Halden Valley without a Standard Evaluation for Licensed Freelancers on file. This is irregular.', `For a one-time fee of $${PROFILE_FEE.toLocaleString('en-US')} the Bureau will assess your aptitudes and temperament, issue your field kit, and add you to your own payroll, where you will draw no wage.`, 'The Bureau is obliged to point out that a contract held by a dead commander is void.'], 'self');
   }
 
   // ---------- reading the state ----------
@@ -118,6 +173,17 @@ export class Campaign {
   }
   income(): number {
     return WORLD.reduce((n, s) => n + (this.sectors[s.id].owner === 'player' ? s.income + (this.bonus[s.id] ?? 0) : 0), 0);
+  }
+  /** The file on anyone who has ever been on the team: a hired merc, or the player. */
+  def(name: string): MercDef | undefined {
+    return this.you?.name === name ? this.you : MERCS.find((m) => m.name === name);
+  }
+  /** The player's character, if they are on the team and breathing. */
+  get leader(): Unit | undefined {
+    return this.squad.find((u) => u.vip);
+  }
+  unread(): number {
+    return this.mail.filter((m) => !m.read).length;
   }
   wages(): number {
     return this.squad.reduce((n, u) => n + wageOf(u.name), 0);
@@ -143,6 +209,14 @@ export class Campaign {
     return null;
   }
 
+  private send(from: string, subject: string, body: string[], link?: Mail['link']) {
+    this.mail.push({ id: this.nextMail++, from, subject, body, when: this.clock, read: false, link });
+  }
+  readMail(id: number) {
+    const m = this.mail.find((x) => x.id === id);
+    if (m) m.read = true;
+  }
+
   private note(text: string) {
     this.log.push(`${this.clock} · ${text}`);
     if (this.log.length > 60) this.log.shift();
@@ -166,9 +240,33 @@ export class Campaign {
     return true;
   }
 
+  /** Why the profile cannot be filed as it stands, if it cannot. */
+  profileProblem(d: ProfileDraft): string | null {
+    if (this.you) return 'Your file is already closed to changes';
+    const bad = draftProblem(d);
+    if (bad) return bad;
+    if (this.squad.length >= MAX_SQUAD) return `The squad is full (${MAX_SQUAD})`;
+    if (this.cash < PROFILE_FEE) return 'Not enough money for the fee';
+    if (!this.canHireHere()) return 'You can only join the squad in a sector you hold';
+    return null;
+  }
+
+  /** Files the profile and puts the player on the team. One per contract. */
+  enlist(d: ProfileDraft): boolean {
+    if (this.pending || this.over || this.profileProblem(d)) return false;
+    this.you = buildProfile(d);
+    if (!this.squad.length) this.squadAt = this.cameFrom = START;
+    this.cash -= PROFILE_FEE;
+    this.squad.unshift(makeUnit(0, this.you.spec));
+    this.note(`${this.you.fullName} is on file as "${this.you.name}" and takes the field in person.`);
+    this.send('S.E.L.F. Bureau', 'Your evaluation', [`Thank you for your payment. ${this.you.fullName}, callsign ${this.you.name}, is now on file as a Licensed Freelancer, grade: Commander.`, 'Your assessment and field kit are attached to your personnel file. The Bureau does not accept appeals.', 'Please try not to die. The paperwork is considerable, and your contract does not survive you.']);
+    this.scout();
+    return true;
+  }
+
   dismiss(name: string): boolean {
     const i = this.squad.findIndex((u) => u.name === name);
-    if (i < 0 || this.pending) return false;
+    if (i < 0 || this.pending || this.squad[i].vip) return false;
     this.squad.splice(i, 1);
     this.note(`${name} is paid off and leaves the valley.`);
     this.checkLost();
@@ -262,7 +360,11 @@ export class Campaign {
     this.locals[l.id] = 'done';
     if (r.cash) this.cash += r.cash;
     if (r.income) this.bonus[r.income.sector] = (this.bonus[r.income.sector] ?? 0) + r.income.amount;
-    if (r.recruit) this.unlocked.push(r.recruit);
+    if (r.recruit) {
+      this.unlocked.push(r.recruit);
+      const m = MERCS.find((x) => x.id === r.recruit)!;
+      this.send('Halberd Register', `New listing: ${m.fullName}`, [`${m.fullName}, known as ${m.name}, ${m.role.toLowerCase()}, of ${m.from}, has asked to be listed and to be offered to you first.`, m.bio], 'hire');
+    }
     if (r.arsenal) this.arsenals.push(r.arsenal);
     if (r.weakenFort && this.sectors[FORT].owner === 'enemy') this.sectors[FORT].garrison = Math.max(4, this.sectors[FORT].garrison - r.weakenFort);
     this.note(`${l.job!.title}: done. ${l.job!.rewardText}.`);
@@ -300,9 +402,61 @@ export class Campaign {
     const d = ITEMS[itemId];
     if (this.pending || !u || !d || !this.shop()?.stock.includes(itemId)) return false;
     const cost = d.price * d.lot;
-    const qty = d.kind === 'weapon' ? d.weapon!.magSize : d.kind === 'vest' || d.kind === 'helmet' ? 100 : d.lot;
-    if (this.cash < cost || !addItem(u.pack, { id: itemId, qty })) return false;
+    if (this.cash < cost || !addItem(u.pack, lotOf(itemId))) return false;
     this.cash -= cost;
+    return true;
+  }
+
+  // ---------- mail order and stores ----------
+
+  /** Where an order can be flown to: the Landing, or any town you hold. */
+  destinations(): string[] {
+    return WORLD.filter((s) => s.id === START || (s.kind === 'town' && this.sectors[s.id].owner === 'player')).map((s) => s.id);
+  }
+  /** Pays for one lot from the catalogue. Everything ordered in the same hour for the same place travels together. */
+  order(itemId: string, to: string): boolean {
+    if (this.pending || this.over || !CATALOGUE.includes(itemId) || !this.destinations().includes(to)) return false;
+    const cost = orderPrice(itemId);
+    if (this.cash < cost) return false;
+    this.cash -= cost;
+    const due = this.hour + DELIVERY_HOURS;
+    let sh = this.shipments.find((x) => x.to === to && x.due === due);
+    if (!sh) this.shipments.push((sh = { id: this.nextShipment++, to, due, items: [] }));
+    pile(sh.items, lotOf(itemId));
+    return true;
+  }
+  private deliver() {
+    for (const sh of this.shipments.filter((x) => x.due <= this.hour)) {
+      this.shipments.splice(this.shipments.indexOf(sh), 1);
+      // a town that has fallen since cannot take a delivery: it goes to the Landing instead
+      const to = this.destinations().includes(sh.to) ? sh.to : START;
+      for (const it of sh.items) pile((this.stash[to] ??= []), it);
+      const where = sectorDef(to).name;
+      this.note(`A Kessler shipment has landed at ${where}.`);
+      this.send('Kessler & Daughter', `Delivered: ${where}`, [`Your order is waiting at ${where}${to === sh.to ? '' : `, because ${sectorDef(sh.to).name} was not in a state to receive it`}:`, sh.items.map((it) => itemLabel(it)).join(', ') + '.', 'Bring the squad there and open the stores to hand it out.'], 'store');
+    }
+  }
+  /** Whether the squad can leave things here and pick them up again. */
+  canStore(): boolean {
+    return this.squad.length > 0 && this.sectors[this.squadAt].owner === 'player';
+  }
+  stashHere(): Item[] {
+    return this.canStore() ? (this.stash[this.squadAt] ?? []) : [];
+  }
+  /** Hands something from the stores to a merc. */
+  take(mercName: string, index: number): boolean {
+    const u = this.squad.find((x) => x.name === mercName);
+    const heap = this.stashHere();
+    if (this.pending || !u || !heap[index] || !addItem(u.pack, heap[index])) return false;
+    heap.splice(index, 1);
+    return true;
+  }
+  /** Leaves something from a pack in the stores, for someone else or for later. */
+  stow(mercName: string, index: number): boolean {
+    const u = this.squad.find((x) => x.name === mercName);
+    if (this.pending || !u || !u.pack[index] || !this.canStore()) return false;
+    pile((this.stash[this.squadAt] ??= []), u.pack[index]);
+    u.pack.splice(index, 1);
     return true;
   }
   /** Between battles there is time to change weapons or armour properly. */
@@ -377,6 +531,7 @@ export class Campaign {
   private advance(hours: number, rest: number) {
     for (let h = 0; h < hours && !this.pending && !this.over; h++) {
       this.hour++;
+      this.deliver();
       this.heal(rest);
       if (this.hour % 24 === 0) this.payday();
       if (this.hour % 24 === 6) this.enemyPlans();
@@ -404,9 +559,9 @@ export class Campaign {
     const owed = this.wages();
     this.cash += inc - owed;
     this.note(`Midnight accounts: +$${inc.toLocaleString('en-US')} income, -$${owed.toLocaleString('en-US')} wages.`);
-    while (this.cash < 0 && this.squad.length) {
-      // whoever costs the most walks first
-      const u = [...this.squad].sort((a, b) => feeOf(b.name) - feeOf(a.name))[0];
+    while (this.cash < 0 && this.squad.some((u) => !u.vip)) {
+      // whoever costs the most walks first. You cannot walk out on yourself.
+      const u = this.squad.filter((x) => !x.vip).sort((a, b) => feeOf(b.name) - feeOf(a.name))[0];
       this.squad.splice(this.squad.indexOf(u), 1);
       this.cash += wageOf(u.name);
       this.note(`${u.name} has not been paid and walks out.`);
@@ -478,6 +633,7 @@ export class Campaign {
       s.owner = 'enemy';
       s.garrison = a;
       s.militia = 0;
+      delete this.stash[id];
     } else {
       this.note(`The militia at ${d.name} beat off an attack, losing ${s.militia - m}.`);
       s.militia = m;
@@ -557,15 +713,20 @@ export class Campaign {
         s.owner = 'enemy';
         s.garrison = left;
         s.militia = 0;
+        delete this.stash[p.sector];
         if (group) this.groups.splice(this.groups.indexOf(group), 1);
         lines.unshift(`${d.name} is lost.`);
-      } else lines.unshift(outcome === 'lost' ? `The squad is wiped out at ${d.name}.` : `The squad pulls out of ${d.name}. ${left} hostiles remain.`);
+      } else lines.unshift(outcome !== 'lost' ? `The squad pulls out of ${d.name}. ${left} hostiles remain.` : this.squad.length ? `The squad breaks and runs from ${d.name}.` : `The squad is wiped out at ${d.name}.`);
       if (this.squad.length) {
         const safe = [this.cameFrom, ...neighbours(p.sector)].find((n) => n !== p.sector && this.sectors[n].owner !== 'enemy' && !this.groups.some((x) => x.at === n));
         this.squadAt = safe ?? START;
       }
     }
-    this.advance(2, 0);
+    if (this.you && this.fallen.includes(this.you.name) && !this.over) {
+      this.over = 'lost';
+      this.lostWhy = `${this.you.fullName} is dead, and the contract was in that name. The council has nobody left to pay.`;
+      lines.push('Your contract dies with you.');
+    } else this.advance(2, 0);
     for (const l of lines) this.note(l);
     this.scout();
     this.checkJobs();
@@ -575,9 +736,10 @@ export class Campaign {
 
   private checkLost() {
     if (this.over || this.squad.length) return;
-    const cheapest = Math.min(...MERCS.filter((m) => !this.fallen.includes(m.name) && (!m.locked || this.unlocked.includes(m.id))).map((m) => m.fee), Infinity);
+    const cheapest = Math.min(...MERCS.filter((m) => !this.fallen.includes(m.name) && (!m.locked || this.unlocked.includes(m.id))).map((m) => m.fee), this.you ? Infinity : PROFILE_FEE);
     if (this.cash < cheapest) {
       this.over = 'lost';
+      this.lostWhy = 'No mercs left, and no money to hire more.';
       this.note('No mercs, and no money to hire any. The contract is over.');
     }
   }

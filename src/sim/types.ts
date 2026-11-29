@@ -87,6 +87,8 @@ export interface Unit {
   legWounds: number;
   kills: number;
   alive: boolean;
+  /** The player's own character. If they die, the battle and the contract are lost. */
+  vip?: boolean;
   ai?: AIState;
 }
 

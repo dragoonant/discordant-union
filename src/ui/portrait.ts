@@ -1,7 +1,7 @@
 import type { MercDef } from '../data/mercs';
 
 /** A small drawn bust, so every merc has a face without shipping any image files. */
-export function portrait(m: MercDef): string {
+export function portrait(m: Pick<MercDef, 'look' | 'color' | 'fullName'>): string {
   const { skin, hair, style, beard, scar } = m.look;
   const hairShape: Record<typeof style, string> = {
     short: `<path d="M19 27c-2-14 6-20 13-20s15 6 13 20c-2-7-5-10-13-10s-11 3-13 10z" fill="${hair}"/>`,
@@ -11,7 +11,7 @@ export function portrait(m: MercDef): string {
     bald: '',
     cap: `<path d="M18 22c0-9 6-14 14-14s14 5 14 14z" fill="${hair}"/><rect x="16" y="21" width="34" height="4" rx="2" fill="#23262b"/>`,
   };
-  return `<svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="${m.fullName}">
+  return `<svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="${m.fullName.replace(/[&<>"]/g, '')}">
     <rect width="64" height="64" rx="8" fill="#232b22"/>
     <path d="M8 64c0-13 10-19 24-19s24 6 24 19z" fill="${m.color}"/>
     <path d="M22 50l10 8 10-8-4-5H26z" fill="rgba(0,0,0,0.25)"/>

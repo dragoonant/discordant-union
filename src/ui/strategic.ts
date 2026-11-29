@@ -1,7 +1,7 @@
 import { BattleReport, Campaign, isNight, MAX_SQUAD, MILITIA_COST, MILITIA_HOURS, RESUPPLY_COST, TRAVEL_HOURS, wageOf } from '../campaign/campaign';
 import { CLINIC_COST } from '../campaign/locals';
 import { neighbours, sectorDef, WORLD } from '../campaign/world';
-import { mercByName, MERCS } from '../data/mercs';
+import { MERCS } from '../data/mercs';
 import type { SectorKind } from '../sim/sectorgen';
 import { moraleWord } from '../sim/traits';
 import { portrait } from './portrait';
@@ -27,6 +27,8 @@ export interface StratView {
   /** Name of the merc whose dismissal is waiting for a second click. */
   confirmDismiss: string;
   confirmNew: boolean;
+  /** The battle that killed the player's character can be fought again. */
+  canRetry: boolean;
 }
 
 export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
@@ -62,7 +64,7 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
 
   let alert = '';
   if (c.over) {
-    alert = `<div class="alert ${c.over}"><b>${c.over === 'won' ? 'Fort Orsk has fallen. The valley is free.' : 'The contract is over.'}</b><p>${c.over === 'won' ? `It took ${c.day} days and cost ${c.fallen.length} of your people.` : 'No mercs left, and no money to hire more.'}</p>${c.over === 'won' ? '<button data-s="ending" class="go">Read how it ended</button>' : ''}</div>`;
+    alert = `<div class="alert ${c.over}"><b>${c.over === 'won' ? 'Fort Orsk has fallen. The valley is free.' : 'The contract is over.'}</b><p>${c.over === 'won' ? `It took ${c.day} days and cost ${c.fallen.length} of your people.` : esc(c.lostWhy || 'No mercs left, and no money to hire more.')}</p>${c.over === 'won' ? '<button data-s="ending" class="go">Read how it ended</button>' : v.canRetry ? '<button data-s="retry" class="go">Fight that battle again</button>' : ''}</div>`;
   } else if (c.pending) {
     const p = c.pending;
     alert = `<div class="alert fight"><b>${p.defend ? 'Under attack' : 'Contact'} at ${esc(sectorDef(p.sector).name)}</b><p>${p.enemies} hostiles. ${p.defend ? 'They are coming to you.' : 'They have not seen you yet.'}${p.night ? ' It is dark: nobody will see far.' : ''}</p><button data-s="fight" class="go">To battle</button></div>`;
@@ -72,14 +74,14 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
 
   const squad = c.squad.length
     ? c.squad.map((u) => {
-        const m = mercByName(u.name)!;
+        const m = c.def(u.name);
         const f = u.hp / u.maxHp;
-        return `<div class="sq"><span class="pic">${portrait(m)}</span><div class="who"><b>${esc(u.name)}</b> <span>${esc(u.kind)} · L${u.stats.level} · ${moraleWord(u.morale)}</span>
+        return `<div class="sq ${u.vip ? 'you' : ''}"><span class="pic">${m ? portrait(m) : ''}</span><div class="who"><b>${esc(u.name)}</b> <span>${esc(u.kind)} · L${u.stats.level} · ${moraleWord(u.morale)}</span>
           <div class="bar"><i style="width:${f * 100}%;background:${f > 0.6 ? 'var(--good)' : f > 0.3 ? 'var(--warn)' : 'var(--bad)'}"></i></div>
-          <span>${u.hp}/${u.maxHp} HP · ${money(wageOf(u.name))}/day · ${u.kills} kills</span></div>
-          <button data-s="dismiss:${esc(u.name)}" ${locked ? 'disabled' : ''}>${v.confirmDismiss === u.name ? 'Sure?' : 'Pay off'}</button></div>`;
+          <span>${u.hp}/${u.maxHp} HP · ${u.vip ? 'no wage' : money(wageOf(u.name)) + '/day'} · ${u.kills} kills</span></div>
+          ${u.vip ? '<span class="chip" title="This is you. If you are killed, the contract is over.">You</span>' : `<button data-s="dismiss:${esc(u.name)}" ${locked ? 'disabled' : ''}>${v.confirmDismiss === u.name ? 'Sure?' : 'Pay off'}</button>`}</div>`;
       }).join('')
-    : '<p class="note">Nobody on the payroll. Hire a team to carry on.</p>';
+    : '<p class="note">Nobody on the payroll. Open the laptop to hire a team, and to put yourself on it.</p>';
 
   const people = c.localsIn(v.selected).map((l) => {
     const open = c.locals[l.id] === 'met';
@@ -107,7 +109,7 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
         <span>Wages <b>${money(c.wages())}</b></span>
         <span class="${net < 0 ? 'neg' : 'pos'}">Net <b>${net < 0 ? '-' : '+'}${money(Math.abs(net))}</b>/day</span>
       </div>
-      <button data-s="new">${v.confirmNew ? 'Really start over?' : 'New campaign'}</button>
+      <div class="s-btns"><button data-s="laptop" class="go lap-open">Laptop${c.unread() ? `<i class="badge">${c.unread()}</i>` : ''}</button><button data-s="new">${v.confirmNew ? 'Really start over?' : 'New campaign'}</button></div>
     </header>
     <div class="s-body">
       <div class="s-map">${tiles}</div>
@@ -126,10 +128,11 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
             ${act('rest:6', 'Rest <kbd>6h</kbd>', c.squad.length ? null : 'No squad')}
             ${act('until:6', 'Until dawn', c.squad.length ? null : 'No squad')}
             ${act('until:20', 'Until dark', c.squad.length ? null : 'No squad')}
-            ${act('shop', `Shop`, c.shop() ? null : 'Merchants trade in Low Ferry, Sant Aldo and Marrow, once you hold them')}
+            ${act('shop', c.shop() ? 'Shop' : `Stores${c.stashHere().length ? ` <kbd>${c.stashHere().length}</kbd>` : ''}`, c.shop() || c.canStore() ? null : 'Gear can be stored, and mail orders collected, in a sector you hold')}
             ${act('train', `Train militia <kbd>${money(MILITIA_COST)} · ${MILITIA_HOURS}h</kbd>`, train)}
             ${act('resupply', `Resupply <kbd>${money(RESUPPLY_COST)}</kbd>`, supply)}
             ${act('hire', `Hire <kbd>${c.squad.length}/${MAX_SQUAD}</kbd>`, c.squad.length >= MAX_SQUAD ? 'The squad is full' : MERCS.every((m) => c.hireProblem(m.id)) ? 'Nobody you can hire right now' : null)}
+            ${c.you || c.over ? '' : '<button data-s="profile" class="go" title="Put yourself on the team">Your profile</button>'}
           </div>
         </section>
         ${people}

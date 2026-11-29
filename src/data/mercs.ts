@@ -4,6 +4,15 @@ export type Bark =
   | 'deploy' | 'spot' | 'kill' | 'hurt' | 'interrupt' | 'miss' | 'empty'
   | 'friendDown' | 'rivalDown' | 'allyDown' | 'friendKill' | 'aid' | 'thanks' | 'loot' | 'shaken';
 
+export type HairStyle = 'short' | 'long' | 'bald' | 'cap' | 'bun' | 'grey';
+export interface Look {
+  skin: string;
+  hair: string;
+  style: HairStyle;
+  beard?: boolean;
+  scar?: boolean;
+}
+
 export interface MercDef {
   id: string;
   /** Callsign: what everyone calls them and what shows on the map. */
@@ -21,7 +30,7 @@ export interface MercDef {
   epilogue: string;
   color: string;
   bio: string;
-  look: { skin: string; hair: string; style: 'short' | 'long' | 'bald' | 'cap' | 'bun' | 'grey'; beard?: boolean; scar?: boolean };
+  look: Look;
   spec: UnitSpec;
   /** {n} is replaced with the name of whoever the line is about. */
   lines: Record<Bark, string[]>;
@@ -261,8 +270,75 @@ export const MERCS: MercDef[] = [
 export const DEFAULT_SQUAD = ['vega', 'brick', 'okafor', 'wren'];
 export const mercByName = (name: string) => MERCS.find((m) => m.name === name);
 
-export function barkLine(name: string, kind: Bark, about?: string): string | null {
-  const list = mercByName(name)?.lines[kind];
+/** How the player's own character talks. Picked when the profile is filled in. */
+export const VOICES: Record<string, { name: string; desc: string; lines: Record<Bark, string[]> }> = {
+  dry: {
+    name: 'Dry',
+    desc: 'Says little, means most of it.',
+    lines: {
+      deploy: ['My name is on the contract. Let us earn it.'],
+      spot: ['Contact.', 'There. One of his.'],
+      kill: ['Down.', 'That is one the council owes me for.'],
+      hurt: ['Hit. I am still on my feet.', 'That was meant for me, then.'],
+      interrupt: ['I think not.', 'Mine.'],
+      miss: ['Missed. Noted.'],
+      empty: ['Empty. Cover me.'],
+      friendDown: ['{n} is down. That one is on me.'],
+      rivalDown: ['{n} is down.'],
+      allyDown: ['{n} is down. I hired them. Remember that.', 'We have lost {n}. Keep moving.'],
+      friendKill: ['Good work, {n}.'],
+      aid: ['Hold still, {n}. I am paying for those bandages.'],
+      thanks: ['Thank you. Back to work.'],
+      loot: ['The company will take that.'],
+      shaken: ['This is not what I signed for.'],
+    },
+  },
+  brash: {
+    name: 'Brash',
+    desc: 'Loud, cheerful, first through the gate.',
+    lines: {
+      deploy: ['Right! Who wants to free a valley?'],
+      spot: ['Got one! Over there!', 'Hello, sunshine.'],
+      kill: ['Ha! Put that on the invoice!', 'Next!'],
+      hurt: ['Ow! I am the BOSS, you know!', 'Somebody shoot that one for me!'],
+      interrupt: ['Not on my payroll!', 'Too slow!'],
+      miss: ['He moved! You all saw him move!'],
+      empty: ['Empty! Somebody keep them busy!'],
+      friendDown: ['{n}! No! Who did that?!'],
+      rivalDown: ['{n} is down!'],
+      allyDown: ['{n} is down! They will pay for that!', 'Not {n}! Come on!'],
+      friendKill: ['Beautiful, {n}! Bonus for you!'],
+      aid: ['You are fine, {n}. You are fine. Probably.'],
+      thanks: ['Cheers. Drinks are on me.'],
+      loot: ['Ooh. Company property.'],
+      shaken: ['This was a much better idea on paper!'],
+    },
+  },
+  quiet: {
+    name: 'Quiet',
+    desc: 'Careful, a little worried, gets it done anyway.',
+    lines: {
+      deploy: ['Slowly, please. I would like everyone back.'],
+      spot: ['I see one. Careful.', 'Someone is there.'],
+      kill: ['It is done.', 'I did not enjoy that.'],
+      hurt: ['I am hit. I can go on.', 'That hurt more than I expected.'],
+      interrupt: ['I saw you.', 'Wait. Now.'],
+      miss: ['Sorry. Again.'],
+      empty: ['I am out. One moment.'],
+      friendDown: ['{n}... I am so sorry.'],
+      rivalDown: ['{n} has fallen.'],
+      allyDown: ['{n} has fallen. I brought them here.', 'We lost {n}. I will write to the family.'],
+      friendKill: ['Well done, {n}. Thank you.'],
+      aid: ['Easy, {n}. I have you.'],
+      thanks: ['Thank you. Truly.'],
+      loot: ['We may need this.'],
+      shaken: ['I do not know if we can do this.'],
+    },
+  },
+};
+
+export function barkLine(m: MercDef | undefined, kind: Bark, about?: string): string | null {
+  const list = m?.lines[kind];
   if (!list?.length) return null;
   return list[Math.floor(Math.random() * list.length)].replace('{n}', about ?? 'them');
 }

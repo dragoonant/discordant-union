@@ -22,6 +22,7 @@ export interface UnitSpec {
   traits?: string[];
   likes?: string[];
   dislikes?: string[];
+  vip?: boolean;
   at?: [number, number];
   level?: number;
   facing?: number;
@@ -60,6 +61,7 @@ export function makeUnit(id: number, s: UnitSpec): Unit {
     legWounds: 0,
     kills: 0,
     alive: true,
+    ...(s.vip ? { vip: true } : {}),
     ai: s.side === 'enemy' ? { role: 'hunter', mode: 'idle', routeIdx: 0, patrolTurn: 0, ...s.ai } : undefined,
   };
 }
