@@ -1,6 +1,7 @@
 import type { Game } from './game';
 import { lineTiles, rayBlocked } from './los';
 import { FULL, GameMap, HALF } from './map';
+import { has, moraleMod } from './traits';
 import { BodyPart, EYE, Unit } from './types';
 
 export interface ShotOpts {
@@ -69,7 +70,7 @@ export function hitChance(g: Game, s: Unit, t: Unit, o: ShotOpts, burstIndex = 0
   add('Range', -(30 * Math.min(dist, w.range)) / w.range);
   if (dist > w.range) add('Beyond effective range', -6 * (dist - w.range));
   if (dist <= 2) add('Point blank', 15);
-  add(`Aim ×${o.aim}`, 6 * o.aim);
+  add(`Aim ×${o.aim}`, (has(s, 'deadeye') ? 8 : 6) * (has(s, 'shaky') ? Math.min(o.aim, 2) : o.aim));
   if (s.stance === 'crouch') add('Crouched', 5);
   if (s.stance === 'prone') add('Prone', 10);
   if (t.stance === 'crouch') add('Target crouched', -8);
@@ -80,8 +81,10 @@ export function hitChance(g: Game, s: Unit, t: Unit, o: ShotOpts, burstIndex = 0
   add('Foliage', -6 * Math.min(c.foliage, 3));
   if (o.part === 'head') add('Head shot', -25);
   if (o.part === 'legs') add('Leg shot', -10);
-  add('Wounded', -20 * (1 - s.hp / s.maxHp));
-  if (o.burst && w.burst) add('Burst recoil', -5 - 8 * burstIndex);
+  if (!has(s, 'steady')) add('Wounded', -20 * (1 - s.hp / s.maxHp));
+  if (o.burst && w.burst) add('Burst recoil', (-5 - 8 * burstIndex) * (has(s, 'autoweapons') ? 0.5 : 1));
+  add('Morale', moraleMod(s).hit);
+  if (has(s, 'loner') && g.units.some((m) => m.alive && m !== s && m.side === s.side && Math.max(Math.abs(m.x - s.x), Math.abs(m.y - s.y)) <= 1)) add('Loner, crowded', -5);
 
   const blocked = !lineOfFire(g.map, s, t);
   const sum = mods.reduce((a, m) => a + m.value, 0);

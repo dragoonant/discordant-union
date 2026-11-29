@@ -1,10 +1,14 @@
 import './style.css';
 import { hitChance, MAX_AIM } from '../sim/combat';
-import { Game, GRENADE_AP, GRENADE_RANGE, STANCE_AP } from '../sim/game';
+import { Bark, barkLine, BUDGET, DEFAULT_SQUAD, mercByName, MERCS, SQUAD_SIZE } from '../data/mercs';
+import { aidCost, DROP_AP, Game, GRENADE_AP, grenadeRange, PICKUP_AP, STANCE_AP, SWAP_AP, WEAR_AP } from '../sim/game';
+import { def, grenades, ITEMS, itemLabel, PACK_SLOTS, spareRounds } from '../sim/items';
 import { computeReach, findPath } from '../sim/path';
 import { createDepotScenario } from '../sim/scenario';
+import { moraleWord, TRAITS } from '../sim/traits';
 import { BodyPart, facingTo, GameEvent, Point, Stance, Unit } from '../sim/types';
-import { bark, Bark } from './barks';
+import { initAudio, sfx, toggleMute } from './audio';
+import { portrait } from './portrait';
 import { Renderer, UIView } from './render';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -33,6 +37,9 @@ const keys = new Set<string>();
 let hudStamp = '';
 let reachKey = '';
 let started = false;
+let helpSeen = false;
+let invOpen = false;
+const hired = new Set<string>(DEFAULT_SQUAD);
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const selected = (): Unit | undefined => game.units[ui.selectedId];
@@ -46,9 +53,9 @@ function log(text: string, cls = '') {
   while (logEl.children.length > 6) logEl.firstChild!.remove();
 }
 
-function say(u: Unit, kind: Bark, chance = 1) {
+function say(u: Unit, kind: Bark, chance = 1, about?: string) {
   if (u.side !== 'player' || !u.alive || Math.random() > chance) return;
-  const line = bark(u.name, kind);
+  const line = barkLine(u.name, kind, about);
   if (!line) return;
   view.say(u.id, line);
   log(`${u.name}: "${line}"`, 'say');
@@ -75,6 +82,7 @@ async function present(ev: GameEvent): Promise<void> {
       if (u.side === 'enemy' && !g.seen.player.has(u.id)) return;
       const dur = u.stance === 'prone' ? 210 : u.stance === 'crouch' ? 150 : 105;
       view.animateMove(u.id, ev.from, ev.to, dur);
+      sfx.step();
       if (u.side === 'enemy') view.focus(u.x, u.y);
       await sleep(dur);
       return;
@@ -86,6 +94,7 @@ async function present(ev: GameEvent): Promise<void> {
       if (s.side === 'enemy') view.focus(seen ? s.x : ev.to.x, seen ? s.y : ev.to.y);
       const dur = 70 + Math.hypot(ev.to.x - ev.from.x, ev.to.y - ev.from.y) * 13;
       view.tracer(ev.from, ev.to, dur, ev.hit);
+      sfx.shot(s.weapon.id);
       await sleep(dur + 50);
       if (!ev.hit && s.side === 'player') {
         log(`${s.name} misses.`);
@@ -98,6 +107,8 @@ async function present(ev: GameEvent): Promise<void> {
       const by = g.unit(ev.byId);
       if (t.side === 'enemy' && !tileVisible(t) && !ev.killed) return;
       view.flash(t.id);
+      sfx.hit();
+      if (ev.armorBroke) log(`${cap(who(t))}'s ${ev.armorBroke.toLowerCase()} is wrecked.`, t.side === 'player' ? 'bad' : '');
       view.float(t.x, t.y, ev.killed ? `-${ev.amount} ✕` : `-${ev.amount}${ev.part !== 'torso' ? ' ' + ev.part : ''}`, t.side === 'player' ? '#ff9d92' : '#ffe9a0');
       const how = ev.stray ? 'is caught by' : 'takes';
       log(`${cap(who(t))} ${how} ${ev.amount}${ev.stray ? '' : ` to the ${ev.part}`} from ${who(by)}${ev.killed ? ' and goes down.' : '.'}`, t.side === 'player' ? 'bad' : ev.killed ? 'good' : '');
@@ -108,20 +119,59 @@ async function present(ev: GameEvent): Promise<void> {
     }
     case 'objHit':
       if (!tileVisible(ev)) return;
+      sfx.thud();
       view.puff(ev.x, ev.y, ev.kind === 'wall' ? '#d8d0bd' : '#c9a66a');
       if (ev.destroyed) log(`The ${ev.kind} is blown apart.`);
       return;
     case 'grenade':
+      sfx.zip();
       view.arc(ev.from, ev.to, 420);
       await sleep(420);
       return;
     case 'explosion':
       view.blast(ev.x, ev.y, ev.radius);
+      sfx.explosion();
       await sleep(260);
       return;
     case 'reload':
-      if (g.unit(ev.unitId).side === 'player') log(`${g.unit(ev.unitId).name} reloads.`);
+      if (g.unit(ev.unitId).side === 'player') {
+        sfx.reload();
+        log(`${g.unit(ev.unitId).name} reloads.`);
+      }
       return;
+    case 'bleed': {
+      const u = g.unit(ev.unitId);
+      if (u.side === 'enemy' && !tileVisible(u)) return;
+      view.float(u.x, u.y, `-${ev.amount} bleeding`, '#ff7b6e');
+      if (u.side === 'player' || ev.killed) log(ev.killed ? `${cap(who(u))} bleeds out.` : `${u.name} is bleeding (-${ev.amount}).`, u.side === 'player' ? 'bad' : 'good');
+      await sleep(ev.killed ? 380 : 160);
+      return;
+    }
+    case 'gear': {
+      const u = g.unit(ev.unitId);
+      if (u.side !== 'player') return;
+      sfx.click();
+      if (ev.action === 'bandage') {
+        const t = g.unit(ev.targetId!);
+        view.float(t.x, t.y, ev.heal ? `+${ev.heal}` : 'bandaged', '#8fe07c');
+        log(`${u.name} patches up ${t === u ? 'their own wounds' : t.name}${ev.heal ? ` (+${ev.heal})` : ''}.`, 'good');
+        say(u, 'aid', 0.8, t.name);
+        if (t !== u) setTimeout(() => say(t, 'thanks', 0.5), 1200);
+        await sleep(250);
+      } else if (ev.action === 'pickup') {
+        log(`${u.name} takes ${ev.item}.`);
+        say(u, 'loot', 0.35);
+      } else log(`${u.name} ${ev.action === 'drop' ? 'drops' : 'switches to'} ${ev.item}.`);
+      return;
+    }
+    case 'react': {
+      const u = g.unit(ev.unitId);
+      const about = g.unit(ev.aboutId);
+      // friends and rivals always have something to say; everyone else only sometimes
+      say(u, ev.kind, ev.kind === 'allyDown' ? 0.35 : 0.9, about.name);
+      if (ev.kind !== 'allyDown') await sleep(500);
+      return;
+    }
     case 'spotted': {
       const t = g.unit(ev.unitId);
       const by = g.unit(ev.byId);
@@ -135,6 +185,7 @@ async function present(ev: GameEvent): Promise<void> {
     }
     case 'noise':
       view.ripple(ev.x, ev.y);
+      sfx.distant();
       log('Gunfire, somewhere out of sight.');
       await sleep(160);
       return;
@@ -145,8 +196,10 @@ async function present(ev: GameEvent): Promise<void> {
         log(`Interrupt! ${names} can act.`, 'good');
         say(g.unit(ev.unitIds[0]), 'interrupt');
         view.focus(g.unit(ev.againstId).x, g.unit(ev.againstId).y);
+        sfx.interrupt();
         await showBanner('INTERRUPT', '#f4e9a6', 800);
       } else {
+        sfx.bad();
         log('The enemy reacts first!', 'bad');
         await showBanner('ENEMY INTERRUPT', '#ff8a7a', 800);
       }
@@ -159,6 +212,8 @@ async function present(ev: GameEvent): Promise<void> {
         if (!selected()?.alive) ui.selectedId = g.alive('player')[0]?.id ?? 0;
         log(`— Turn ${ev.turn} —`);
         await showBanner('YOUR TURN', '#e4e8dc', 450);
+        const rattled = g.alive('player').filter((m) => m.morale < 35);
+        if (rattled.length) say(rattled[Math.floor(Math.random() * rattled.length)], 'shaken', 0.6);
       } else {
         await showBanner('ENEMY TURN', '#ff8a7a', 450);
       }
@@ -168,7 +223,7 @@ async function present(ev: GameEvent): Promise<void> {
       $('end-title').textContent = ev.winner === 'player' ? 'Depot secured' : 'Wiped out';
       $('end-text').textContent =
         ev.winner === 'player'
-          ? `All eight down in ${g.turn} turns, with ${g.alive('player').length} of 4 mercs still standing.`
+          ? `All eight down in ${g.turn} turns, with ${g.alive('player').length} of ${g.units.filter((u) => u.side === 'player').length} mercs still standing.`
           : 'Nobody walked out. Slow down, use cover, and keep some AP back for their turn.';
       $('end').classList.remove('hidden');
       return;
@@ -189,7 +244,7 @@ function updateHover() {
   const h = ui.hover;
   if (ui.mode === 'grenade') {
     const d = Math.hypot(h.x - u.x, h.y - u.y);
-    ui.grenadeOk = g.map.inBounds(h.x, h.y) && d <= GRENADE_RANGE && d >= 1 && u.ap >= GRENADE_AP && u.grenades > 0;
+    ui.grenadeOk = g.map.inBounds(h.x, h.y) && d <= grenadeRange(u) && d >= 1 && u.ap >= GRENADE_AP && grenades(u) > 0;
     return;
   }
   if (ui.mode === 'look') return;
@@ -226,7 +281,7 @@ function renderTip() {
       ${c.blocked ? '' : `<table>${rows}</table>`}
       ${warn ? `<div class="warn">${warn}</div>` : `<div class="sub">${c.ap} AP of ${u.ap} · right-click to aim · T body part</div>`}`;
   } else if (u && ui.mode === 'grenade' && ui.hover) {
-    html = ui.grenadeOk ? `<div class="head"><span>Throw grenade</span><span>${GRENADE_AP} AP</span></div>` : `<div class="warn">${u.grenades <= 0 ? 'No grenades' : u.ap < GRENADE_AP ? `Needs ${GRENADE_AP} AP` : 'Out of range'}</div>`;
+    html = ui.grenadeOk ? `<div class="head"><span>Throw grenade</span><span>${GRENADE_AP} AP</span></div>` : `<div class="warn">${grenades(u) <= 0 ? 'No grenades' : u.ap < GRENADE_AP ? `Needs ${GRENADE_AP} AP` : 'Out of range'}</div>`;
   } else if (u && ui.mode === 'look' && ui.hover) {
     html = '<div class="head"><span>Turn to face</span><span>1 AP</span></div>';
   } else if (u && ui.path) {
@@ -247,7 +302,7 @@ function renderTip() {
 function renderHud() {
   const g = game;
   const u = selected();
-  const stamp = [g.version, ui.selectedId, ui.mode, ui.burst, ui.part, g.busy, g.awaitingPlayer].join('|');
+  const stamp = [g.version, ui.selectedId, ui.mode, ui.burst, ui.part, g.busy, g.awaitingPlayer, invOpen].join('|');
   if (stamp === hudStamp) return;
   hudStamp = stamp;
 
@@ -270,9 +325,9 @@ function renderHud() {
         <div class="bar"><i style="width:${f * 100}%;background:${hpCol}"></i></div>
         ${
           m.alive
-            ? `<div class="row"><span>HP <b>${m.hp}</b>/${m.maxHp}</span><span class="ap">AP <b>${m.ap}</b></span></div>
-        <div class="row"><span>${esc(m.weapon.name)}</span></div>
-        <div class="row"><span><b>${m.ammo}</b>/${m.weapon.magSize} +${m.mags}${m.grenades ? ' · ' + '◆'.repeat(m.grenades) : ''}</span><span>${m.stance}</span></div>`
+            ? `<div class="row"><span>HP <b>${m.hp}</b>/${m.maxHp}${m.bleed ? ` <span class="bleed" title="Bleeding: loses this much HP each turn until bandaged">▾${m.bleed}</span>` : ''}</span><span class="ap">AP <b>${m.ap}</b></span></div>
+        <div class="row"><span>${esc(m.weapon.name)}</span><span>${m.stance}</span></div>
+        <div class="row"><span><b>${m.ammo}</b>/${m.weapon.magSize} +${spareRounds(m)}${grenades(m) ? ' · ' + '◆'.repeat(grenades(m)) : ''}</span><span>${moraleWord(m.morale)}</span></div>`
             : '<div class="row"><span>Killed in action</span></div>'
         }
       </div>`;
@@ -289,11 +344,58 @@ function renderHud() {
         btn('prone', 'Prone', 'P', can && u.stance !== 'prone', u.stance === 'prone'),
         btn('part', cap(ui.part), 'T', can),
         btn('burst', 'Burst', 'B', can && !!u.weapon.burst, ui.burst && !!u.weapon.burst),
-        btn('grenade', `Grenade ×${u.grenades}`, 'G', can && u.grenades > 0, ui.mode === 'grenade'),
-        btn('reload', 'Reload', 'R', can && u.mags > 0 && u.ammo < u.weapon.magSize && u.ap >= u.weapon.apReload),
+        btn('grenade', `Grenade ×${grenades(u)}`, 'G', can && grenades(u) > 0, ui.mode === 'grenade'),
+        btn('reload', 'Reload', 'R', can && spareRounds(u) > 0 && u.ammo < u.weapon.magSize && u.ap >= u.weapon.apReload),
+        btn('aid', 'First aid', 'F', can && g.aidTargets(u).length > 0 && u.ap >= aidCost(u) && u.pack.some((p) => p.id === 'medkit')),
         btn('look', 'Look', 'L', can && u.ap >= 1, ui.mode === 'look'),
+        btn('inv', 'Gear', 'I', true, invOpen),
       ].join('')
     : '';
+  renderInv(u, can);
+}
+
+function renderInv(u: Unit | undefined, can: boolean) {
+  const el = $('inv');
+  el.hidden = !invOpen || !u || !started;
+  if (el.hidden || !u) return;
+  const m = mercByName(u.name);
+  const b = (action: string, label: string, ap: number, ok = true) => `<button data-inv="${action}" ${can && ok && u.ap >= ap ? '' : 'disabled'}>${label} <kbd>${ap}</kbd></button>`;
+  const full = u.pack.length >= PACK_SLOTS;
+  const pack = u.pack
+    .map((it, i) => {
+      const k = def(it).kind;
+      const use = k === 'weapon' ? b(`equip:${i}`, 'Use', SWAP_AP) : k === 'vest' || k === 'helmet' ? b(`equip:${i}`, 'Wear', WEAR_AP) : '';
+      return `<div class="it"><span>${esc(itemLabel(it))}</span>${use}${b(`drop:${i}`, 'Drop', DROP_AP)}</div>`;
+    })
+    .join('');
+  const loot = u.alive
+    ? game
+        .nearbyLoot(u)
+        .map((l) => `<div class="it"><span>${esc(itemLabel(l.item))}</span>${b(`take:${l.x}:${l.y}:${l.index}`, 'Take', PICKUP_AP, !full || ['ammo', 'grenade', 'medkit'].includes(def(l.item).kind))}</div>`)
+        .join('')
+    : '';
+  const worn = (it: typeof u.vest, none: string) => (it ? esc(itemLabel(it)) : `<i>${none}</i>`);
+  el.innerHTML = `<div class="inv-head">${m ? portrait(m) : ''}<div><b>${esc(m?.fullName ?? u.name)}</b><div class="note">${esc(u.kind)} · level ${u.stats.level} · ${moraleWord(u.morale)}</div></div><button data-act="inv" title="Close">×</button></div>
+    <div class="statline"><span><b>${u.hp}</b>HP</span><span><b>${u.stats.agility}</b>AGI</span><span><b>${u.stats.dexterity}</b>DEX</span><span><b>${u.stats.marksmanship}</b>MRK</span><span><b>${u.stats.medical}</b>MED</span><span><b>${u.ap}</b>AP</span></div>
+    ${u.traits.map((t) => `<div class="note"><span class="chip ${TRAITS[t].bad ? 'bad' : ''}">${TRAITS[t].name}</span> ${TRAITS[t].desc}</div>`).join('')}
+    <h4>In use</h4>
+    <div class="it"><span>${esc(u.weapon.name)} [${u.ammo}/${u.weapon.magSize}] · ${spareRounds(u)} spare</span></div>
+    <div class="it"><span>${worn(u.vest, 'No vest')}</span></div>
+    <div class="it"><span>${worn(u.helmet, 'No helmet')}</span></div>
+    <h4>Pack ${u.pack.length}/${PACK_SLOTS}</h4>${pack || '<div class="note">Empty.</div>'}
+    <h4>Within reach on the ground</h4>${loot || '<div class="note">Nothing. Stand on or next to a body to search it.</div>'}
+    <div class="note">Numbers on buttons are the AP cost.</div>`;
+}
+
+function doInv(action: string) {
+  const u = selected();
+  const g = game;
+  if (!u || !g.canControl(u) || g.busy) return;
+  const [verb, ...n] = action.split(':');
+  const a = n.map(Number);
+  if (verb === 'equip') void command(() => g.cmdEquip(u, a[0]));
+  else if (verb === 'drop') void command(() => g.cmdDrop(u, a[0]));
+  else if (verb === 'take') void command(() => g.cmdPickup(u, a[0], a[1], a[2]));
 }
 
 async function command(fn: () => Promise<unknown>) {
@@ -316,8 +418,18 @@ function doAction(act: string) {
   const u = selected();
   const g = game;
   if (act === 'endturn') return void command(() => g.endTurn());
+  if (act === 'inv') {
+    invOpen = !invOpen;
+    hudStamp = '';
+    return;
+  }
   if (!u || !g.canControl(u) || g.busy) return;
   switch (act) {
+    case 'aid': {
+      const t = g.aidTargets(u)[0];
+      if (!t) return log('Nobody within reach is bleeding.');
+      return void command(() => g.cmdBandage(u, t));
+    }
     case 'stand':
     case 'crouch':
     case 'prone':
@@ -343,7 +455,7 @@ function doAction(act: string) {
 
 async function onClick() {
   const g = game;
-  if (!started || g.busy || g.over) return;
+  if (!started || g.busy || g.over || !$('help').classList.contains('hidden')) return;
   const picked = view.pickUnit(mouse.x, mouse.y);
   if (picked && picked.side === 'player' && ui.mode === 'normal') return select(picked.id);
   const u = selected();
@@ -433,20 +545,72 @@ canvas.addEventListener(
 );
 
 document.addEventListener('click', (e) => {
-  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-merc]');
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-merc],[data-inv],[data-hire]');
   if (!el) return;
   if (el.dataset.merc) select(+el.dataset.merc);
   else if (el.dataset.act) doAction(el.dataset.act);
+  else if (el.dataset.inv) doInv(el.dataset.inv);
+  else if (el.dataset.hire) toggleHire(el.dataset.hire);
 });
 $('endturn').addEventListener('click', () => doAction('endturn'));
-$('help-btn').addEventListener('click', () => $('intro').classList.toggle('hidden'));
-$('begin').addEventListener('click', () => {
-  $('intro').classList.add('hidden');
-  started = true;
-});
-$('restart').addEventListener('click', () => newGame());
+$('help-btn').addEventListener('click', () => $('help').classList.toggle('hidden'));
+$('mute-btn').addEventListener('click', () => $('mute-btn').classList.toggle('on', !toggleMute()));
+$('begin').addEventListener('click', () => $('help').classList.add('hidden'));
+$('restart').addEventListener('click', () => showRoster());
+$('deploy').addEventListener('click', () => deploy());
 
-const KEYS: Record<string, string> = { s: 'stand', c: 'crouch', p: 'prone', r: 'reload', b: 'burst', g: 'grenade', l: 'look', t: 'part', enter: 'endturn' };
+// ---------- hiring ----------
+
+const spent = () => MERCS.filter((m) => hired.has(m.id)).reduce((n, m) => n + m.fee, 0);
+const money = (n: number) => '$' + n.toLocaleString('en-US');
+
+function toggleHire(id: string) {
+  if (hired.has(id)) hired.delete(id);
+  else if (hired.size < SQUAD_SIZE) hired.add(id);
+  sfx.click();
+  renderRoster();
+}
+
+function renderRoster() {
+  const left = BUDGET - spent();
+  $('budget').innerHTML = `Hired <b>${hired.size}</b> of ${SQUAD_SIZE}<br>Left <b class="${left < 0 ? 'over' : ''}">${money(left)}</b> of ${money(BUDGET)}`;
+  $<HTMLButtonElement>('deploy').disabled = hired.size === 0 || left < 0;
+  $('roster-grid').innerHTML = MERCS.map((m) => {
+    const s = m.spec.stats;
+    const gear = [ITEMS[m.spec.weapon].name, m.spec.vest && ITEMS[m.spec.vest].name, m.spec.helmet && 'helmet', ...(m.spec.pack ?? []).filter(([id]) => id === 'grenade' || (id === 'medkit' && m.spec.traits?.includes('surgeon'))).map(([id, n]) => (id === 'grenade' ? `${n} grenade${n > 1 ? 's' : ''}` : 'surgical kit'))].filter(Boolean).join(', ');
+    const feels = [m.spec.likes?.length ? `Likes <b>${m.spec.likes.join(', ')}</b>` : '', m.spec.dislikes?.length ? `Can't stand <b>${m.spec.dislikes.join(', ')}</b>` : ''].filter(Boolean).join(' · ');
+    return `<button class="hirecard ${hired.has(m.id) ? 'in' : ''}" style="--c:${m.color}" data-hire="${m.id}" aria-pressed="${hired.has(m.id)}">
+      <div class="who">${portrait(m)}<div><div class="nm">${esc(m.name)}</div><div class="sub">${esc(m.fullName)} · ${m.age}<br>${esc(m.role)}, ${esc(m.from)}</div></div><div class="fee"><span>${hired.has(m.id) ? 'HIRED' : ''}</span>${money(m.fee)}</div></div>
+      <div class="statline"><span><b>${m.spec.hp}</b>HP</span><span><b>${s.agility}</b>AGI</span><span><b>${s.dexterity}</b>DEX</span><span><b>${s.marksmanship}</b>MRK</span><span><b>${s.medical}</b>MED</span><span><b>${s.level}</b>LVL</span></div>
+      <div class="chips">${(m.spec.traits ?? []).map((t) => `<span class="chip ${TRAITS[t].bad ? 'bad' : ''}" title="${esc(TRAITS[t].desc)}">${TRAITS[t].name}</span>`).join('')}</div>
+      <div class="bio">${esc(m.bio)}</div>
+      <div class="meta"><b>${esc(gear)}</b>${feels ? '<br>' + feels : ''}</div>
+    </button>`;
+  }).join('');
+}
+
+function showRoster() {
+  started = false;
+  $('end').classList.add('hidden');
+  $('roster').classList.remove('hidden');
+  renderRoster();
+}
+
+function deploy() {
+  if (!hired.size || spent() > BUDGET) return;
+  initAudio();
+  $('roster').classList.add('hidden');
+  newGame();
+  started = true;
+  if (!helpSeen) {
+    helpSeen = true;
+    $('help').classList.remove('hidden');
+  }
+  const mercs = game.alive('player');
+  say(mercs[Math.floor(Math.random() * mercs.length)], 'deploy');
+}
+
+const KEYS: Record<string, string> = { s: 'stand', c: 'crouch', p: 'prone', r: 'reload', b: 'burst', g: 'grenade', l: 'look', t: 'part', f: 'aid', i: 'inv', enter: 'endturn' };
 window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k.startsWith('arrow')) {
@@ -455,14 +619,17 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (!started) {
-    if (k === 'enter' || k === ' ') $('begin').click();
+  if (!started) return;
+  if (!$('help').classList.contains('hidden')) {
+    if (k === 'enter' || k === ' ' || k === 'escape' || k === 'h') $('help').classList.add('hidden');
     return;
   }
-  if (k === 'h') return $('intro').classList.toggle('hidden');
+  if (k === 'h') return $('help').classList.remove('hidden');
+  if (k === 'm') return $('mute-btn').click();
   if (k === 'escape') {
     ui.mode = 'normal';
-    $('intro').classList.add('hidden');
+    invOpen = false;
+    hudStamp = '';
     return updateHover();
   }
   const mercs = game.units.filter((u) => u.side === 'player');
@@ -483,7 +650,8 @@ window.addEventListener('blur', () => keys.clear());
 window.addEventListener('resize', () => view.resize());
 
 function newGame() {
-  game = new Game(createDepotScenario(), (Math.random() * 2 ** 31) | 0);
+  const squad = MERCS.filter((m) => hired.has(m.id)).map((m) => m.spec);
+  game = new Game(createDepotScenario(squad), (Math.random() * 2 ** 31) | 0);
   game.onEvent = present;
   ui.selectedId = 0;
   ui.mode = 'normal';
@@ -493,7 +661,7 @@ function newGame() {
   $('end').classList.add('hidden');
   view.resize();
   view.centerOn(9, 19);
-  log('Four in. Eight to find.');
+  log(`${['None', 'One', 'Two', 'Three', 'Four'][game.alive('player').length]} in. Eight to find.`);
   Object.assign(window, { game, __view: view }); // handy in the console and for automated play
 }
 
@@ -522,5 +690,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
+$('mute-btn').classList.add('on');
 newGame();
+showRoster();
 requestAnimationFrame(frame);

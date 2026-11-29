@@ -1,60 +1,67 @@
 import type { Scenario } from './game';
+import { ITEMS, WEAPONS } from './items';
 import { GameMap, ObjKind } from './map';
 import { RNG } from './rng';
-import { AIState, Point, Stance, Stats, Unit, Weapon } from './types';
+import { AIState, Item, Point, Side, Stance, Stats, Unit } from './types';
 
-export const WEAPONS = {
-  pistol: { id: 'pistol', name: '9mm Pistol', damage: 16, range: 9, apSingle: 5, magSize: 12, apReload: 4, accuracy: 0, loud: 13 },
-  smg: { id: 'smg', name: 'Compact SMG', damage: 17, range: 11, apSingle: 5, apBurst: 7, burst: 3, magSize: 30, apReload: 5, accuracy: -2, loud: 15 },
-  carbine: { id: 'carbine', name: 'Carbine', damage: 24, range: 16, apSingle: 6, apBurst: 9, burst: 3, magSize: 30, apReload: 5, accuracy: 5, loud: 18 },
-  rifle: { id: 'rifle', name: 'Scoped Rifle', damage: 34, range: 24, apSingle: 8, magSize: 5, apReload: 6, accuracy: 14, loud: 20 },
-  shotgun: { id: 'shotgun', name: 'Pump Shotgun', damage: 36, range: 7, apSingle: 6, magSize: 6, apReload: 6, accuracy: 8, loud: 18 },
-} satisfies Record<string, Weapon>;
+export { WEAPONS };
 
-interface Spec {
+/** Everything needed to put one soldier on the map. Mercs and enemies share it. */
+export interface UnitSpec {
   name: string;
   kind: string;
-  side: 'player' | 'enemy';
+  side: Side;
   color: string;
-  at: [number, number];
-  facing: number;
-  stance?: Stance;
   hp: number;
   stats: Stats;
-  weapon: Weapon;
-  mags: number;
-  grenades?: number;
-  armor?: number;
+  weapon: string;
+  /** [item id, quantity] pairs. */
+  pack?: [string, number][];
+  vest?: string;
+  helmet?: string;
+  traits?: string[];
+  likes?: string[];
+  dislikes?: string[];
+  at?: [number, number];
+  facing?: number;
+  stance?: Stance;
   ai?: Partial<AIState>;
 }
 
-export function makeUnit(id: number, s: Spec): Unit {
+export function makeUnit(id: number, s: UnitSpec): Unit {
+  const w = ITEMS[s.weapon].weapon!;
+  const worn = (item?: string): Item | null => (item ? { id: item, qty: 100 } : null);
   return {
     id,
     name: s.name,
     kind: s.kind,
     side: s.side,
     color: s.color,
-    x: s.at[0],
-    y: s.at[1],
-    facing: s.facing,
+    x: s.at?.[0] ?? 0,
+    y: s.at?.[1] ?? 0,
+    facing: s.facing ?? 0,
     stance: s.stance ?? 'stand',
     hp: s.hp,
     maxHp: s.hp,
     ap: 0,
     stats: s.stats,
-    weapon: s.weapon,
-    ammo: s.weapon.magSize,
-    mags: s.mags,
-    grenades: s.grenades ?? 0,
+    weapon: w,
+    ammo: w.magSize,
+    pack: (s.pack ?? []).map(([i, qty]) => ({ id: i, qty })),
+    vest: worn(s.vest),
+    helmet: worn(s.helmet),
+    traits: s.traits ?? [],
+    likes: s.likes ?? [],
+    dislikes: s.dislikes ?? [],
+    morale: 60,
+    bleed: 0,
     legWounds: 0,
-    armor: s.armor ?? 0,
     alive: true,
     ai: s.side === 'enemy' ? { role: 'hunter', mode: 'idle', routeIdx: 0, patrolTurn: 0, ...s.ai } : undefined,
   };
 }
 
-const st = (agility: number, dexterity: number, marksmanship: number, level: number): Stats => ({ agility, dexterity, marksmanship, level });
+const st = (agility: number, dexterity: number, marksmanship: number, level: number): Stats => ({ agility, dexterity, marksmanship, medical: 0, level });
 
 function building(m: GameMap, x0: number, y0: number, x1: number, y1: number, doors: Point[], windows: Point[]) {
   const is = (list: Point[], x: number, y: number) => list.some((p) => p.x === x && p.y === y);
@@ -68,8 +75,18 @@ function building(m: GameMap, x0: number, y0: number, x1: number, y1: number, do
   }
 }
 
-/** Four mercs at the treeline, eight men guarding a supply depot across the road. */
-export function createDepotScenario(): Scenario {
+const RED = '#b8443c';
+const guard = (at: [number, number], facing: number, extra: Partial<UnitSpec> = {}): UnitSpec => ({
+  name: 'Guard', kind: 'Guard', side: 'enemy', color: RED, at, facing, hp: 40, stats: st(58, 50, 40, 1), weapon: 'pistol', pack: [['a9mm', 18]], ...extra,
+});
+const regular = (at: [number, number], facing: number, extra: Partial<UnitSpec> = {}): UnitSpec => ({
+  name: 'Regular', kind: 'Regular', side: 'enemy', color: RED, at, facing, hp: 50, stats: st(62, 55, 48, 2), weapon: 'smg', pack: [['a9mm', 45]], ...extra,
+});
+
+export const START_TILES: [number, number][] = [[3, 22], [5, 23], [2, 24], [5, 21]];
+
+/** Up to four mercs at the treeline, eight men guarding a supply depot across the road. */
+export function createDepotScenario(squad: UnitSpec[]): Scenario {
   const W = 36;
   const H = 26;
   const m = new GameMap(W, H, 'grass');
@@ -79,19 +96,16 @@ export function createDepotScenario(): Scenario {
   for (let y = 1; y <= 11; y++) for (let x = 16; x <= 33; x++) m.ground[m.idx(x, y)] = 'dirt';
   for (let x = 0; x < W; x++) for (const y of [12, 13]) m.ground[m.idx(x, y)] = 'road';
 
-  const specs: Spec[] = [
-    { name: 'Vega', kind: 'Marksman', side: 'player', color: '#4f8fe6', at: [3, 22], facing: 1, hp: 70, stats: st(78, 80, 90, 4), weapon: WEAPONS.rifle, mags: 5, armor: 0.35 },
-    { name: 'Brick', kind: 'Breacher', side: 'player', color: '#e0913f', at: [5, 23], facing: 1, hp: 95, stats: st(60, 60, 70, 3), weapon: WEAPONS.shotgun, mags: 4, armor: 0.35, grenades: 2 },
-    { name: 'Okafor', kind: 'Medic', side: 'player', color: '#46b98f', at: [2, 24], facing: 1, hp: 75, stats: st(70, 85, 68, 3), weapon: WEAPONS.carbine, mags: 3, armor: 0.35, grenades: 1 },
-    { name: 'Wren', kind: 'Scout', side: 'player', color: '#c078e0', at: [5, 21], facing: 1, hp: 65, stats: st(92, 78, 74, 3), weapon: WEAPONS.smg, mags: 4, armor: 0.35, grenades: 1 },
-    { name: 'Guard', kind: 'Guard', side: 'enemy', color: '#b8443c', at: [24, 10], facing: 4, stance: 'crouch', hp: 40, stats: st(58, 50, 40, 1), weapon: WEAPONS.pistol, mags: 2, ai: { role: 'guard' } },
-    { name: 'Regular', kind: 'Regular', side: 'enemy', color: '#b8443c', at: [29, 10], facing: 4, stance: 'crouch', hp: 50, stats: st(62, 55, 48, 2), weapon: WEAPONS.smg, mags: 2, ai: { role: 'guard' } },
-    { name: 'Guard', kind: 'Guard', side: 'enemy', color: '#b8443c', at: [27, 6], facing: 4, hp: 40, stats: st(58, 50, 40, 1), weapon: WEAPONS.pistol, mags: 2 },
-    { name: 'Sergeant', kind: 'Sergeant', side: 'enemy', color: '#8f2f5a', at: [25, 5], facing: 5, hp: 60, stats: st(66, 62, 58, 3), weapon: WEAPONS.carbine, mags: 2 },
-    { name: 'Guard', kind: 'Guard', side: 'enemy', color: '#b8443c', at: [8, 6], facing: 2, hp: 40, stats: st(58, 50, 40, 1), weapon: WEAPONS.pistol, mags: 2 },
-    { name: 'Regular', kind: 'Regular', side: 'enemy', color: '#b8443c', at: [23, 12], facing: 6, hp: 50, stats: st(62, 55, 48, 2), weapon: WEAPONS.smg, mags: 2, ai: { role: 'patrol', route: [P(13, 12), P(31, 13)] } },
-    { name: 'Guard', kind: 'Guard', side: 'enemy', color: '#b8443c', at: [18, 9], facing: 6, hp: 40, stats: st(58, 50, 40, 1), weapon: WEAPONS.pistol, mags: 2, ai: { role: 'patrol', route: [P(13, 5), P(18, 2), P(18, 9)] } },
-    { name: 'Marksman', kind: 'Marksman', side: 'enemy', color: '#8f2f5a', at: [20, 10], facing: 5, stance: 'crouch', hp: 45, stats: st(60, 60, 60, 2), weapon: WEAPONS.rifle, mags: 3, ai: { role: 'guard' } },
+  const specs: UnitSpec[] = [
+    ...squad.slice(0, START_TILES.length).map((s, i): UnitSpec => ({ ...s, side: 'player', at: START_TILES[i], facing: 1 })),
+    guard([24, 10], 4, { stance: 'crouch', ai: { role: 'guard' } }),
+    regular([29, 10], 4, { stance: 'crouch', ai: { role: 'guard' } }),
+    guard([27, 6], 4),
+    { name: 'Sergeant', kind: 'Sergeant', side: 'enemy', color: '#8f2f5a', at: [25, 5], facing: 5, hp: 60, stats: st(66, 62, 58, 3), weapon: 'carbine', pack: [['a556', 40], ['grenade', 1], ['medkit', 4]], vest: 'flak', helmet: 'helmet' },
+    guard([8, 6], 2),
+    regular([23, 12], 6, { ai: { role: 'patrol', route: [P(13, 12), P(31, 13)] } }),
+    guard([18, 9], 6, { ai: { role: 'patrol', route: [P(13, 5), P(18, 2), P(18, 9)] } }),
+    { name: 'Marksman', kind: 'Marksman', side: 'enemy', color: '#8f2f5a', at: [20, 10], facing: 5, stance: 'crouch', hp: 45, stats: st(60, 60, 60, 2), weapon: 'rifle', pack: [['a762', 12]], ai: { role: 'guard' } },
   ];
 
   // scatter the treeline and scrub, away from the yard, the road and the buildings

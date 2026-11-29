@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { hitChance } from '../src/sim/combat';
 import { Game } from '../src/sim/game';
 import { findPath } from '../src/sim/path';
+import { DEFAULT_SQUAD, MERCS } from '../src/data/mercs';
 import { createDepotScenario } from '../src/sim/scenario';
 import { facingTo, Unit } from '../src/sim/types';
 
@@ -14,6 +15,8 @@ const POSTS: Record<number, [number, number]> = { 0: [9, 18], 1: [14, 17], 2: [8
 
 async function act(g: Game, u: Unit, quiet: number) {
   for (let n = 0; n < 8 && g.canControl(u); n++) {
+    const hurt = g.aidTargets(u)[0];
+    if (hurt && hurt.bleed >= 2 && (await g.cmdBandage(u, hurt))) continue;
     const ts = [...g.seen.player].map((id) => g.unit(id)).filter((t) => t.alive && g.lineOfFire(u, t));
     if (u.ammo === 0) { if (!(await g.cmdReload(u))) return; continue; }
     if (ts.length) {
@@ -48,7 +51,7 @@ it('a careful squad can win the depot raid often enough', async () => {
   let wins = 0, losses = 0, draws = 0, dead = 0, turns = 0, ints = { player: 0, enemy: 0 };
   const N = 30;
   for (let seed = 1; seed <= N; seed++) {
-    const g = new Game(createDepotScenario(), seed);
+    const g = new Game(createDepotScenario(DEFAULT_SQUAD.map((id) => MERCS.find((m) => m.id === id)!.spec)), seed);
     g.onEvent = (e) => { if (e.type === 'interrupt') ints[e.side]++; };
     let quiet = 0;
     while (!g.over && g.turn < 40) {

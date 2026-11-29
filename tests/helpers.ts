@@ -1,8 +1,8 @@
 import { Game } from '../src/sim/game';
 import { GameMap, ObjKind } from '../src/sim/map';
 import { Rand } from '../src/sim/rng';
-import { makeUnit, WEAPONS } from '../src/sim/scenario';
-import { Stance, Unit, Weapon } from '../src/sim/types';
+import { makeUnit } from '../src/sim/scenario';
+import { Stance, Unit } from '../src/sim/types';
 
 /** Rows of text into a map. '.' open, '#' wall, 's' sandbag, 'b' bush, 'c' crate. */
 export function mapFrom(rows: string[]): GameMap {
@@ -17,7 +17,7 @@ export function soldier(
   side: 'player' | 'enemy',
   x: number,
   y: number,
-  o: { facing?: number; stance?: Stance; weapon?: Weapon; marks?: number; agility?: number; level?: number; hp?: number } = {},
+  o: { facing?: number; stance?: Stance; weapon?: string; traits?: string[]; likes?: string[]; medical?: number; vest?: string; marks?: number; agility?: number; level?: number; hp?: number } = {},
 ): Unit {
   return makeUnit(id, {
     name: side + id,
@@ -28,10 +28,12 @@ export function soldier(
     facing: o.facing ?? 2,
     stance: o.stance,
     hp: o.hp ?? 60,
-    stats: { agility: o.agility ?? 70, dexterity: 70, marksmanship: o.marks ?? 70, level: o.level ?? 2 },
-    weapon: o.weapon ?? WEAPONS.carbine,
-    mags: 2,
-    grenades: 1,
+    stats: { agility: o.agility ?? 70, dexterity: 70, marksmanship: o.marks ?? 70, medical: o.medical ?? 40, level: o.level ?? 2 },
+    weapon: o.weapon ?? 'carbine',
+    pack: [['a556', 60], ['grenade', 1], ['medkit', 4]],
+    vest: o.vest,
+    traits: o.traits,
+    likes: o.likes,
   });
 }
 

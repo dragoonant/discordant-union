@@ -10,6 +10,7 @@ export interface Point {
 export interface Weapon {
   id: string;
   name: string;
+  caliber: string;
   damage: number;
   /** Effective range in tiles. Shots beyond it are heavily penalised. */
   range: number;
@@ -27,6 +28,7 @@ export interface Stats {
   agility: number;
   dexterity: number;
   marksmanship: number;
+  medical: number;
   level: number;
 }
 
@@ -38,6 +40,12 @@ export interface AIState {
   route?: Point[];
   routeIdx: number;
   patrolTurn: number;
+}
+
+/** qty is rounds for ammo and loaded weapons, a count for grenades, uses for a kit, condition % for armour. */
+export interface Item {
+  id: string;
+  qty: number;
 }
 
 export interface Unit {
@@ -56,12 +64,20 @@ export interface Unit {
   ap: number;
   stats: Stats;
   weapon: Weapon;
+  /** Rounds in the weapon. Spare ammunition lives in the pack. */
   ammo: number;
-  mags: number;
-  grenades: number;
+  pack: Item[];
+  vest: Item | null;
+  helmet: Item | null;
+  traits: string[];
+  /** Names of teammates this merc is glad, or sorry, to work with. */
+  likes: string[];
+  dislikes: string[];
+  /** 0-100. High morale sharpens a merc, low morale slows and rattles them. */
+  morale: number;
+  /** HP lost at the start of each turn until bandaged. */
+  bleed: number;
   legWounds: number;
-  /** Share of torso damage a vest soaks up, 0-1. */
-  armor: number;
   alive: boolean;
   ai?: AIState;
 }
@@ -93,7 +109,10 @@ export type GameEvent =
   | { type: 'face'; unitId: number }
   | { type: 'reload'; unitId: number }
   | { type: 'shot'; shooterId: number; from: Point; to: Point; hit: boolean }
-  | { type: 'damage'; unitId: number; byId: number; amount: number; part: BodyPart; killed: boolean; stray: boolean }
+  | { type: 'damage'; unitId: number; byId: number; amount: number; part: BodyPart; killed: boolean; stray: boolean; armorBroke: string | null }
+  | { type: 'bleed'; unitId: number; amount: number; killed: boolean }
+  | { type: 'gear'; unitId: number; action: 'pickup' | 'drop' | 'equip' | 'bandage'; item: string; targetId?: number; heal?: number }
+  | { type: 'react'; unitId: number; kind: 'friendDown' | 'rivalDown' | 'allyDown' | 'friendKill'; aboutId: number }
   | { type: 'objHit'; x: number; y: number; destroyed: boolean; kind: string }
   | { type: 'grenade'; unitId: number; from: Point; to: Point }
   | { type: 'explosion'; x: number; y: number; radius: number }

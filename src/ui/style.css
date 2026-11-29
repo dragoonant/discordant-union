@@ -339,7 +339,7 @@ kbd {
 .card b {
   color: var(--ink);
 }
-.card button {
+.card button:not(.hirecard) {
   font-weight: 700;
   padding: 9px 22px;
   background: #4a4420;
@@ -355,5 +355,216 @@ kbd {
   }
   .brand span {
     display: none;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+.card.wide {
+  max-width: 1120px;
+  width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
+}
+.roster-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+}
+.roster-head p {
+  max-width: 62ch;
+}
+.hire {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  white-space: nowrap;
+}
+#budget {
+  text-align: right;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+#budget b {
+  color: var(--ink);
+  font-size: 16px;
+}
+#budget .over {
+  color: var(--bad);
+}
+#roster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 2px;
+}
+.hirecard {
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: #1d231c;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--c);
+  border-radius: 8px;
+  color: var(--ink);
+  font-weight: 400;
+}
+.hirecard.in {
+  background: #2b3022;
+  border-color: var(--accent);
+  border-top-color: var(--c);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.hirecard .who {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.hirecard .who svg {
+  flex: none;
+  width: 52px;
+  height: 52px;
+}
+.hirecard .nm {
+  font-size: 15px;
+  font-weight: 800;
+}
+.hirecard .sub {
+  color: var(--dim);
+  font-size: 11px;
+}
+.hirecard .fee {
+  margin-left: auto;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.hirecard .fee span {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  min-height: 14px;
+}
+.hirecard .bio {
+  color: #c2c9b8;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.statline {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+  font-size: 10px;
+  color: var(--dim);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.statline b {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid #56703f;
+  color: #b9dba0;
+}
+.chip.bad {
+  border-color: #7d4a42;
+  color: #f0a69d;
+}
+.hirecard .meta {
+  font-size: 11px;
+  color: var(--dim);
+}
+.hirecard .meta b {
+  color: #c2c9b8;
+  font-weight: 600;
+}
+
+#inv {
+  position: absolute;
+  top: 54px;
+  right: 12px;
+  width: 300px;
+  max-height: calc(100% - 220px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  z-index: 4;
+}
+#inv .inv-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+#inv .inv-head svg {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+#inv .inv-head button {
+  margin-left: auto;
+  padding: 2px 8px;
+}
+#inv h4 {
+  margin: 10px 0 4px;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+#inv .it {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  font-variant-numeric: tabular-nums;
+}
+#inv .it span {
+  flex: 1;
+  min-width: 0;
+}
+#inv .it button {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+#inv .note {
+  color: var(--dim);
+  font-size: 11px;
+  margin-top: 3px;
+}
+.merc .bleed {
+  color: var(--bad);
+  font-weight: 700;
+}
+@media (max-width: 900px) {
+  #inv {
+    width: min(300px, calc(100% - 24px));
+  }
+  .roster-head {
+    flex-direction: column;
   }
 }

@@ -4,12 +4,16 @@ import { Game, maxAp } from '../src/sim/game';
 import { canSee, lineTiles } from '../src/sim/los';
 import { findPath } from '../src/sim/path';
 import { RNG } from '../src/sim/rng';
+import { DEFAULT_SQUAD, MERCS } from '../src/data/mercs';
+import { grenades, spareRounds } from '../src/sim/items';
 import { createDepotScenario, WEAPONS } from '../src/sim/scenario';
+import { changeMorale } from '../src/sim/traits';
 import { GameEvent } from '../src/sim/types';
 import { fixed, game, soldier, tick } from './helpers';
 
 const open = (w = 12, h = 5) => Array.from({ length: h }, () => '.'.repeat(w));
 const torso = { aim: 0, part: 'torso' as const, burst: false };
+const squad = () => DEFAULT_SQUAD.map((id) => MERCS.find((m) => m.id === id)!.spec);
 
 describe('line of sight', () => {
   it('walks every tile on a line', () => {
@@ -166,6 +170,88 @@ describe('interrupts', () => {
   });
 });
 
+describe('mercs and gear', () => {
+  it('reloads from the rounds carried and runs dry when they are gone', async () => {
+    const g = game(open(), [soldier(0, 'player', 0, 0), soldier(1, 'enemy', 11, 4)]);
+    const u = g.units[0];
+    u.ammo = 0;
+    u.pack = [{ id: 'a556', qty: 40 }];
+    expect(await g.cmdReload(u)).toBe(true);
+    expect([u.ammo, spareRounds(u)]).toEqual([30, 10]);
+    u.ammo = 0;
+    await g.cmdReload(u);
+    expect([u.ammo, spareRounds(u)]).toEqual([10, 0]);
+    u.ammo = 0;
+    expect(await g.cmdReload(u)).toBe(false);
+  });
+
+  it('armour soaks up part of a torso hit and wears out', async () => {
+    const shoot = async (vest?: string) => {
+      const g = game(open(), [soldier(0, 'player', 0, 0), soldier(1, 'enemy', 4, 0, { vest, hp: 200 })], fixed(0, 0.5));
+      await g.cmdShoot(g.units[0], g.units[1], torso);
+      return g.units[1];
+    };
+    const bare = await shoot();
+    const vested = await shoot('plate');
+    expect(200 - vested.hp).toBeLessThan(200 - bare.hp);
+    expect(vested.vest!.qty).toBeLessThan(100);
+  });
+
+  it('wounds bleed each turn until someone bandages them', async () => {
+    const g = game(['....#....', '....#....'], [soldier(0, 'player', 0, 0, { medical: 80 }), soldier(1, 'player', 1, 0), soldier(2, 'enemy', 8, 1, { facing: 2 })]);
+    const [medic, hurt] = g.units;
+    hurt.hp = 40;
+    hurt.bleed = 4;
+    await g.endTurn();
+    expect(hurt.hp).toBe(36);
+    expect(hurt.bleed).toBe(3);
+    expect(g.aidTargets(medic)).toEqual([hurt]);
+    expect(await g.cmdBandage(medic, hurt)).toBe(true);
+    expect(hurt.bleed).toBe(0);
+    expect(hurt.hp).toBe(46);
+    await g.endTurn();
+    expect(hurt.hp).toBe(46);
+  });
+
+  it('the dead drop their kit, and it can be picked up and used', async () => {
+    const g = game(open(), [soldier(0, 'player', 0, 0), soldier(1, 'enemy', 1, 0, { hp: 5, weapon: 'shotgun' }), soldier(2, 'enemy', 11, 4)], fixed(0));
+    const u = g.units[0];
+    await g.cmdShoot(u, g.units[1], torso);
+    const loot = g.nearbyLoot(u);
+    const gun = loot.find((l) => l.item.id === 'shotgun')!;
+    expect(gun).toBeTruthy();
+    expect(await g.cmdPickup(u, gun.x, gun.y, gun.index)).toBe(true);
+    expect(await g.cmdEquip(u, u.pack.findIndex((p) => p.id === 'shotgun'))).toBe(true);
+    expect(u.weapon.id).toBe('shotgun');
+    expect(u.pack.some((p) => p.id === 'carbine')).toBe(true);
+    expect(grenades(u)).toBe(1);
+  });
+
+  it('a friend going down hits morale harder, and morale changes what a merc can do', async () => {
+    const g = game(open(), [soldier(0, 'player', 0, 0, { likes: ['player1'] }), soldier(1, 'player', 1, 0, { hp: 5 }), soldier(2, 'player', 2, 0), soldier(3, 'enemy', 5, 0, { facing: 6 })], fixed(0));
+    const [friend, victim, other, enemy] = g.units;
+    const events: GameEvent[] = [];
+    g.onEvent = (e) => void events.push(e);
+    const before = [friend.morale, other.morale];
+    await g.doShoot(enemy, victim, torso);
+    expect(victim.alive).toBe(false);
+    expect(before[0] - friend.morale).toBeGreaterThan(before[1] - other.morale);
+    expect(events.some((e) => e.type === 'react' && e.kind === 'friendDown' && e.unitId === 0)).toBe(true);
+    const calm = maxAp(other);
+    changeMorale(other, -100);
+    expect(maxAp(other)).toBeLessThan(calm);
+    expect(hitChance(g, other, enemy, torso).mods.some((m) => m.label === 'Morale')).toBe(true);
+  });
+
+  it('traits change the numbers', () => {
+    const g = game(open(20, 3), [soldier(0, 'player', 0, 1, { traits: ['deadeye'] }), soldier(1, 'player', 0, 2), soldier(2, 'enemy', 10, 1)]);
+    const [eye, plain, t] = g.units;
+    const gain = (u: typeof eye) => hitChance(g, u, t, { ...torso, aim: 2 }).chance - hitChance(g, u, t, torso).chance;
+    expect(gain(eye)).toBe(16);
+    expect(gain(plain)).toBe(12);
+  });
+});
+
 describe('whole fight', () => {
   // a crude player: shoot the best target, otherwise creep towards the depot
   async function playerTurn(g: Game) {
@@ -186,7 +272,7 @@ describe('whole fight', () => {
   }
 
   it.each([1, 2, 3, 4, 5])('plays the depot raid to a finish or a standoff without hanging (seed %i)', async (seed) => {
-    const g = new Game(createDepotScenario(), seed);
+    const g = new Game(createDepotScenario(squad()), seed);
     let guard = 0;
     while (!g.over && g.turn < 40 && guard++ < 200) {
       await playerTurn(g);

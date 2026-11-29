@@ -13,6 +13,7 @@
         <div class="brand">DISCORDANT UNION <span>Depot Raid</span></div>
         <div id="status"></div>
         <div class="top-right">
+          <button id="mute-btn" title="Sound on/off (M)">♪</button>
           <button id="help-btn" title="Controls (H)">?</button>
           <button id="endturn">End turn</button>
         </div>
@@ -27,13 +28,11 @@
         <div id="log"></div>
       </footer>
 
-      <div id="intro" class="overlay">
+      <aside id="inv" hidden></aside>
+
+      <div id="help" class="overlay hidden">
         <div class="card">
-          <h1>Depot Raid</h1>
-          <p>
-            Four of you at the treeline. Eight of them around a supply depot across the road, and they do not know you are here yet.
-            Kill them all. Nobody is coming to help.
-          </p>
+          <h1>Controls</h1>
           <div class="cols">
             <ul>
               <li><b>Click</b> a tile to move, an enemy to shoot</li>
@@ -41,8 +40,10 @@
               <li><b>T</b> head / torso / legs · <b>B</b> burst fire</li>
               <li><b>S C P</b> stand, crouch, go prone</li>
               <li><b>G</b> grenade · <b>R</b> reload · <b>L</b> look (turn)</li>
+              <li><b>F</b> first aid on yourself or whoever is alongside</li>
             </ul>
             <ul>
+              <li><b>I</b> inventory: swap weapons, take gear from the dead</li>
               <li><b>1–4</b> or <b>Tab</b> pick a merc</li>
               <li><b>Enter</b> end turn · <b>Esc</b> cancel</li>
               <li><b>Arrows</b> or <b>right-drag</b> move the camera</li>
@@ -50,7 +51,26 @@
               <li>AP you do not spend can win you an <b>interrupt</b> on their turn</li>
             </ul>
           </div>
-          <button id="begin">Begin</button>
+          <button id="begin">Got it</button>
+        </div>
+      </div>
+
+      <div id="roster" class="overlay">
+        <div class="card wide">
+          <div class="roster-head">
+            <div>
+              <h1>Depot Raid</h1>
+              <p>
+                Eight men guard a supply depot across the road. They do not know anyone is coming.
+                Hire up to four and go and take it from them.
+              </p>
+            </div>
+            <div class="hire">
+              <div id="budget"></div>
+              <button id="deploy">Deploy</button>
+            </div>
+          </div>
+          <div id="roster-grid"></div>
         </div>
       </div>
 
@@ -58,7 +78,7 @@
         <div class="card">
           <h1 id="end-title"></h1>
           <p id="end-text"></p>
-          <button id="restart">Play again</button>
+          <button id="restart">Back to hiring</button>
         </div>
       </div>
     </div>

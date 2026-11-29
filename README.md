@@ -3,9 +3,11 @@
 A turn-based squad tactics game for the browser, in the tradition of the late-90s mercenary classics:
 deep simulation, mercs with personality, and an interface that shows its working.
 
-## Status: step 1, the tactical combat prototype
+## Status: steps 1 and 2 of 4
 
-One scenario, **Depot Raid**: four mercs against eight guards.
+One scenario, **Depot Raid**: hire up to four mercs from a roster of eight and take a depot from eight guards.
+
+Tactical combat (step 1):
 
 - Action points for everything: moving, stance, aiming, firing, reloading, turning
 - Line of sight with a vision cone, fog of war, and last-known-position markers
@@ -15,6 +17,15 @@ One scenario, **Depot Raid**: four mercs against eight guards.
 - Aimed shots at head, torso or legs; burst fire; grenades
 - **Interrupts**: AP you hold back can let a merc act during the enemy turn, and the enemy can do the same to you
 - Enemies guard, patrol, hear gunfire, shout for help, look for firing positions and hunt
+
+Mercs and gear (step 2):
+
+- Eight mercs with their own stats, fee, talents, flaws, kit, voice, and opinions of each other
+- Morale: friends and rivals in the squad, kills and losses all move it, and it changes AP and accuracy
+- Inventory: weapons, ammunition by calibre, vests and helmets that wear out, grenades, first aid kits
+- The dead drop what they carried; search bodies, swap weapons, put on better armour
+- Wounds bleed every turn until bandaged; a trained medic does it faster and better
+- Sound effects, synthesized in the browser
 
 ## Run it
 
@@ -27,6 +38,7 @@ npm run build    # single self-contained dist/index.html
 
 ## Layout
 
+- `src/data/` is the merc roster and their lines
 - `src/sim/` is the rules, with no browser code: map, line of sight, pathfinding, combat, AI, turn and interrupt flow
 - `src/ui/` is the isometric canvas renderer, HUD and input
 - `tests/` drives the simulation directly
@@ -43,6 +55,5 @@ npm run build    # single self-contained dist/index.html
 
 ## Next
 
-2. Mercs and inventory: traits, gear, wounds and healing, more voice
 3. Strategic layer: sector map, hiring, income, counterattacks
 4. Campaign content

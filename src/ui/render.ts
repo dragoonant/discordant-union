@@ -403,6 +403,14 @@ export class Renderer {
     ctx.fillStyle = frac > 0.6 ? '#7ed36b' : frac > 0.3 ? '#e6c14a' : '#e0564a';
     ctx.fillRect(p.x - 12, top - 5, 24 * (u.side === 'player' ? frac : Math.ceil(frac * 4) / 4), 2);
     if (u.side === 'player') this.label(ctx, u.name, p.x, top - 13, selected ? '#f4e9a6' : '#dfe6d8', 10);
+    if (u.bleed > 0 && u.side === 'player') {
+      ctx.fillStyle = '#e0564a';
+      ctx.beginPath();
+      ctx.moveTo(p.x + 17, top - 9);
+      ctx.quadraticCurveTo(p.x + 21, top - 3, p.x + 17, top - 1);
+      ctx.quadraticCurveTo(p.x + 13, top - 3, p.x + 17, top - 9);
+      ctx.fill();
+    }
 
     const b = this.bubbles.get(u.id);
     if (b && b.until > now) {
@@ -497,6 +505,17 @@ export class Renderer {
       ctx.lineWidth = 1.5;
       this.diamond(ui.hover.x, ui.hover.y, 0.03);
       ctx.stroke();
+    }
+    for (const [i, pile] of g.ground) {
+      if (!pile.length || !g.explored[i]) continue;
+      const c = this.toScreen((i % map.w) + 0.5, Math.floor(i / map.w) + 0.5);
+      const f = g.visible[i] ? 1 : 0.5;
+      ctx.fillStyle = shade('#6f6243', f);
+      ctx.beginPath();
+      ctx.roundRect(c.x - 15, c.y - 3, 11, 8, 2);
+      ctx.fill();
+      ctx.fillStyle = shade('#f4e9a6', f);
+      ctx.fillRect(c.x - 12, c.y - 1, 5, 1.5);
     }
     for (const [id, p] of g.ghosts) {
       if (g.seen.player.has(id)) continue;

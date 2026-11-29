@@ -1,10 +1,12 @@
 import { runAIUnit } from './ai';
 import { hitChance, lineOfFire, PART_MULT, shotCost, ShotOpts } from './combat';
+import { addItem, def, grenades, ITEMS, itemLabel, spareRounds, takeItem, takeRounds } from './items';
 import { canSee, lineTiles, markVisibleTiles, rayBlocked } from './los';
 import { FULL, GameMap, OBJ } from './map';
 import { stepCost } from './path';
 import { Rand, randInt, randRange, RNG } from './rng';
-import { BodyPart, facingTo, GameEvent, MoveResult, Point, Side, Stance, Unit } from './types';
+import { changeMorale, has, moraleMod } from './traits';
+import { BodyPart, facingTo, GameEvent, Item, MoveResult, Point, Side, Stance, Unit } from './types';
 
 export interface Scenario {
   name: string;
@@ -14,15 +16,23 @@ export interface Scenario {
 
 export const GRENADE_AP = 8;
 export const GRENADE_RANGE = 9;
+export const grenadeRange = (u: Unit) => GRENADE_RANGE + (has(u, 'grenadier') ? 3 : 0);
+export const aidCost = (u: Unit) => (has(u, 'surgeon') ? 4 : 6);
 export const STANCE_AP = 2;
+export const PICKUP_AP = 3;
+export const DROP_AP = 1;
+export const SWAP_AP = 4;
+export const WEAR_AP = 6;
 /** How far a shouted warning carries between enemies. */
 export const SHOUT_RANGE = 10;
 const STANCE_ORDER: Stance[] = ['stand', 'crouch', 'prone'];
 
+const countKit = (u: Unit) => u.pack.reduce((n, p) => n + (p.id === 'medkit' ? p.qty : 0), 0);
+
 export function maxAp(u: Unit): number {
   const base = 10 + u.stats.agility / 10 + u.stats.dexterity / 20 + u.stats.level;
   const hurt = 0.5 + (0.5 * u.hp) / u.maxHp;
-  return Math.max(6, Math.round(base * hurt) - 2 * u.legWounds);
+  return Math.max(6, Math.round(base * hurt) - 2 * u.legWounds + moraleMod(u).ap);
 }
 
 /**
@@ -58,6 +68,8 @@ export class Game {
   explored: Uint8Array;
   /** Last place each enemy was seen. */
   ghosts = new Map<number, Point>();
+  /** Dropped gear, by tile index. */
+  ground = new Map<number, Item[]>();
   onEvent?: (ev: GameEvent) => void | Promise<void>;
   private resume: (() => void) | null = null;
 
@@ -68,7 +80,15 @@ export class Game {
     this.rng = typeof rng === 'number' ? new RNG(rng) : rng;
     this.visible = new Uint8Array(this.map.w * this.map.h);
     this.explored = new Uint8Array(this.map.w * this.map.h);
-    for (const u of this.units) u.ap = maxAp(u);
+    // working alongside a friend, or someone you cannot stand, sets the mood before a shot is fired
+    for (const u of this.units) {
+      for (const o of this.units) {
+        if (o === u || o.side !== u.side) continue;
+        if (u.likes.includes(o.name)) u.morale += 8;
+        if (u.dislikes.includes(o.name)) u.morale -= 8;
+      }
+      u.ap = maxAp(u);
+    }
     this.refreshSight();
     this.newSeen = { player: [], enemy: [] }; // whoever is in view at the start is not news
     this.updateAwareness();
@@ -124,6 +144,36 @@ export class Game {
   cmdGrenade(u: Unit, x: number, y: number) {
     return this.act(u, () => this.doGrenade(u, x, y));
   }
+  cmdPickup(u: Unit, x: number, y: number, index: number) {
+    return this.act(u, () => this.doPickup(u, x, y, index));
+  }
+  cmdDrop(u: Unit, index: number) {
+    return this.act(u, () => this.doDrop(u, index));
+  }
+  cmdEquip(u: Unit, index: number) {
+    return this.act(u, () => this.doEquip(u, index));
+  }
+  cmdBandage(u: Unit, t: Unit) {
+    return this.act(u, () => this.doBandage(u, t));
+  }
+
+  /** Loot within arm's reach: the unit's own tile and the eight around it. */
+  nearbyLoot(u: Unit): { x: number; y: number; index: number; item: Item }[] {
+    const out: { x: number; y: number; index: number; item: Item }[] = [];
+    for (let y = u.y - 1; y <= u.y + 1; y++)
+      for (let x = u.x - 1; x <= u.x + 1; x++) {
+        if (!this.map.inBounds(x, y)) continue;
+        (this.ground.get(this.map.idx(x, y)) ?? []).forEach((item, index) => out.push({ x, y, index, item }));
+      }
+    return out;
+  }
+
+  /** Who this unit could give first aid to right now: itself or anyone alongside who is bleeding. */
+  aidTargets(u: Unit): Unit[] {
+    return this.units
+      .filter((t) => t.alive && t.side === u.side && t.bleed > 0 && Math.max(Math.abs(t.x - u.x), Math.abs(t.y - u.y)) <= 1)
+      .sort((a, b) => b.bleed - a.bleed);
+  }
 
   /** Ends the player's turn, or their interrupt if one is in progress. */
   async endTurn(): Promise<void> {
@@ -139,8 +189,8 @@ export class Game {
     this.busy = true;
     try {
       this.active = 'enemy';
-      for (const u of this.alive('enemy')) u.ap = maxAp(u);
       await this.emit({ type: 'turn', side: 'enemy', turn: this.turn });
+      await this.startTurn('enemy');
       await this.runAI(
         this.alive('enemy').map((u) => u.id),
         false,
@@ -148,10 +198,26 @@ export class Game {
       if (this.over) return;
       this.active = 'player';
       this.turn++;
-      for (const u of this.alive('player')) u.ap = maxAp(u);
       await this.emit({ type: 'turn', side: 'player', turn: this.turn });
+      await this.startTurn('player');
     } finally {
       this.busy = false;
+    }
+  }
+
+  /** Open wounds bleed, then everyone on the side gets their AP back. */
+  private async startTurn(side: Side): Promise<void> {
+    for (const u of this.alive(side)) {
+      if (u.bleed > 0 && !this.over) {
+        const amount = Math.min(u.hp, u.bleed);
+        u.hp -= amount;
+        u.bleed = Math.max(0, u.bleed - 1); // wounds slowly clot on their own
+        const reacts = u.hp === 0 ? this.kill(u, null) : [];
+        await this.emit({ type: 'bleed', unitId: u.id, amount, killed: !u.alive });
+        for (const r of reacts) await this.emit(r);
+        await this.checkEnd();
+      }
+      if (u.alive) u.ap = maxAp(u);
     }
   }
 
@@ -198,10 +264,9 @@ export class Game {
   }
 
   async doReload(u: Unit): Promise<boolean> {
-    if (u.mags <= 0 || u.ammo >= u.weapon.magSize || u.ap < u.weapon.apReload) return false;
+    if (spareRounds(u) <= 0 || u.ammo >= u.weapon.magSize || u.ap < u.weapon.apReload) return false;
     u.ap -= u.weapon.apReload;
-    u.mags--;
-    u.ammo = u.weapon.magSize;
+    u.ammo += takeRounds(u, u.weapon.magSize - u.ammo);
     await this.emit({ type: 'reload', unitId: u.id });
     return true;
   }
@@ -270,13 +335,13 @@ export class Game {
 
   async doGrenade(u: Unit, tx: number, ty: number): Promise<boolean> {
     const dist = Math.hypot(tx - u.x, ty - u.y);
-    if (u.grenades <= 0 || u.ap < GRENADE_AP || dist > GRENADE_RANGE || dist < 1 || !this.map.inBounds(tx, ty)) return false;
+    if (grenades(u) <= 0 || u.ap < GRENADE_AP || dist > grenadeRange(u) || dist < 1 || !this.map.inBounds(tx, ty)) return false;
     u.ap -= GRENADE_AP;
-    u.grenades--;
+    takeItem(u, 'grenade', 1);
     u.facing = facingTo(tx - u.x, ty - u.y);
     let lx = tx;
     let ly = ty;
-    const acc = Math.max(20, Math.min(95, 55 + u.stats.dexterity * 0.3 - dist * 3));
+    const acc = Math.max(20, Math.min(97, 55 + u.stats.dexterity * 0.3 - dist * 3 + (has(u, 'grenadier') ? 30 : 0)));
     if (this.rng.next() * 100 >= acc) {
       lx += randInt(this.rng, 3) - 1;
       ly += randInt(this.rng, 3) - 1;
@@ -324,19 +389,127 @@ export class Game {
   }
 
   private async damageUnit(t: Unit, by: Unit, amount: number, part: BodyPart, stray: boolean): Promise<void> {
-    if (part === 'torso') amount *= 1 - t.armor;
+    // armour takes its share and wears out doing it
+    let armorBroke: string | null = null;
+    const slot = part === 'torso' ? 'vest' : part === 'head' ? 'helmet' : null;
+    const worn = slot && t[slot];
+    if (slot && worn) {
+      const soaked = amount * ITEMS[worn.id].protection! * (worn.qty / 100);
+      amount -= soaked;
+      worn.qty -= Math.ceil(soaked * 1.2);
+      if (worn.qty <= 0) {
+        armorBroke = ITEMS[worn.id].name;
+        t[slot] = null;
+      }
+    }
+    if (has(t, 'tough')) amount *= 0.85;
     amount = Math.max(1, Math.round(amount));
     t.hp = Math.max(0, t.hp - amount);
+    t.bleed += Math.ceil(amount / 10);
     if (part === 'legs') t.legWounds++;
-    t.ap = Math.max(0, t.ap - Math.floor(amount / 6)); // getting shot costs you time
-    if (t.hp === 0) t.alive = false;
-    if (t.ai && t.alive && t.ai.mode !== 'combat') {
+    t.ap = Math.max(0, t.ap - Math.floor(amount / 6) * (has(t, 'glassjaw') ? 2 : 1)); // getting shot costs you time
+    changeMorale(t, -3);
+    if (t.ai && t.ai.mode !== 'combat') {
       t.ai.mode = 'alert';
       t.ai.lastKnown = { x: by.x, y: by.y };
     }
-    if (!t.alive) this.refreshSight();
-    await this.emit({ type: 'damage', unitId: t.id, byId: by.id, amount, part, killed: !t.alive, stray });
+    const reacts = t.hp === 0 ? this.kill(t, by) : [];
+    await this.emit({ type: 'damage', unitId: t.id, byId: by.id, amount, part, killed: !t.alive, stray, armorBroke });
+    for (const r of reacts) await this.emit(r);
     await this.checkEnd();
+  }
+
+  /** Marks a unit dead, drops what it carried, and works out how the squad takes it. */
+  private kill(t: Unit, by: Unit | null): GameEvent[] {
+    t.alive = false;
+    t.bleed = 0;
+    const pile = this.ground.get(this.map.idx(t.x, t.y)) ?? [];
+    pile.push({ id: t.weapon.id, qty: t.ammo }, ...t.pack);
+    for (const a of [t.vest, t.helmet]) if (a && a.qty >= 20) pile.push(a);
+    this.ground.set(this.map.idx(t.x, t.y), pile);
+    t.pack = [];
+    t.vest = t.helmet = null;
+    this.refreshSight();
+
+    const reacts: GameEvent[] = [];
+    for (const m of this.alive('player')) {
+      if (t.side === 'player') {
+        const liked = m.likes.includes(t.name);
+        const disliked = m.dislikes.includes(t.name);
+        changeMorale(m, (liked ? -25 : disliked ? -3 : -12) * (has(m, 'softhearted') ? 2 : 1));
+        reacts.push({ type: 'react', unitId: m.id, kind: liked ? 'friendDown' : disliked ? 'rivalDown' : 'allyDown', aboutId: t.id });
+      } else if (by && by.side === 'player') {
+        if (m === by) changeMorale(m, 10);
+        else if (!has(m, 'arrogant')) {
+          changeMorale(m, m.likes.includes(by.name) ? 6 : 3);
+          if (m.likes.includes(by.name)) reacts.push({ type: 'react', unitId: m.id, kind: 'friendKill', aboutId: by.id });
+        }
+      }
+    }
+    return reacts;
+  }
+
+  // ---------- gear ----------
+
+  async doPickup(u: Unit, x: number, y: number, index: number): Promise<boolean> {
+    const pile = this.ground.get(this.map.idx(x, y));
+    const it = pile?.[index];
+    if (!pile || !it || u.ap < PICKUP_AP || Math.max(Math.abs(x - u.x), Math.abs(y - u.y)) > 1) return false;
+    if (!addItem(u.pack, it)) return false;
+    pile.splice(index, 1);
+    if (!pile.length) this.ground.delete(this.map.idx(x, y));
+    u.ap -= PICKUP_AP;
+    await this.emit({ type: 'gear', unitId: u.id, action: 'pickup', item: itemLabel(it) });
+    return true;
+  }
+
+  async doDrop(u: Unit, index: number): Promise<boolean> {
+    const it = u.pack[index];
+    if (!it || u.ap < DROP_AP) return false;
+    u.ap -= DROP_AP;
+    u.pack.splice(index, 1);
+    const i = this.map.idx(u.x, u.y);
+    this.ground.set(i, [...(this.ground.get(i) ?? []), it]);
+    await this.emit({ type: 'gear', unitId: u.id, action: 'drop', item: itemLabel(it) });
+    return true;
+  }
+
+  /** Swaps a weapon or piece of armour from the pack with the one in use. */
+  async doEquip(u: Unit, index: number): Promise<boolean> {
+    const it = u.pack[index];
+    if (!it) return false;
+    const d = def(it);
+    if (d.kind === 'weapon') {
+      if (u.ap < SWAP_AP) return false;
+      u.ap -= SWAP_AP;
+      u.pack[index] = { id: u.weapon.id, qty: u.ammo };
+      u.weapon = d.weapon!;
+      u.ammo = it.qty;
+    } else if (d.kind === 'vest' || d.kind === 'helmet') {
+      if (u.ap < WEAR_AP) return false;
+      u.ap -= WEAR_AP;
+      const old = u[d.kind];
+      if (old) u.pack[index] = old;
+      else u.pack.splice(index, 1);
+      u[d.kind] = it;
+    } else return false;
+    await this.emit({ type: 'gear', unitId: u.id, action: 'equip', item: d.name });
+    return true;
+  }
+
+  /** Stops the bleeding and patches up a little of the damage, better in trained hands. */
+  async doBandage(u: Unit, t: Unit): Promise<boolean> {
+    const cost = aidCost(u);
+    const uses = has(u, 'surgeon') ? 1 : 2;
+    const close = Math.max(Math.abs(t.x - u.x), Math.abs(t.y - u.y)) <= 1;
+    if (!t.alive || t.side !== u.side || t.bleed <= 0 || !close || u.ap < cost || countKit(u) < uses) return false;
+    u.ap -= cost;
+    takeItem(u, 'medkit', uses);
+    t.bleed = 0;
+    const heal = Math.min(t.maxHp - t.hp, Math.round(u.stats.medical / 8));
+    t.hp += heal;
+    await this.emit({ type: 'gear', unitId: u.id, action: 'bandage', item: 'First aid kit', targetId: t.id, heal });
+    return true;
   }
 
   // ---------- awareness ----------
@@ -410,7 +583,7 @@ export class Game {
   }
 
   private interruptScore(u: Unit): number {
-    return u.stats.level + u.stats.agility / 20 + randInt(this.rng, 10);
+    return u.stats.level + u.stats.agility / 20 + randInt(this.rng, 10) + (has(u, 'alert') ? 3 : 0);
   }
 
   /**
