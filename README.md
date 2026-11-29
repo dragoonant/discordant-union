@@ -18,6 +18,7 @@ Tactical combat (step 1):
 - Aimed shots at head, torso or legs; burst fire; grenades
 - **Interrupts**: AP you hold back can let a merc act during the enemy turn, and the enemy can do the same to you
 - Enemies guard, patrol, hear gunfire, shout for help, look for firing positions and hunt
+- **Rooftops**: climb onto any building, fight from the high ground, and expect a lookout up there already; roofs hide a room until the squad is inside or has a target in it
 
 Mercs and gear (step 2):
 

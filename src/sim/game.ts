@@ -6,7 +6,7 @@ import { FULL, GameMap, OBJ } from './map';
 import { stepCost } from './path';
 import { Rand, randInt, randRange, RNG } from './rng';
 import { changeMorale, has, moraleMod } from './traits';
-import { BodyPart, facingTo, GameEvent, Item, MoveResult, Point, Side, Stance, Unit } from './types';
+import { BodyPart, facingTo, GameEvent, Item, MoveResult, Point, ROOF_H, Side, Stance, Unit } from './types';
 
 export interface Scenario {
   name: string;
@@ -68,8 +68,10 @@ export class Game {
   explored: Uint8Array;
   /** Last place each enemy was seen. */
   ghosts = new Map<number, Point>();
-  /** Dropped gear, by tile index. */
+  /** Dropped gear, by tile index (plus one map's worth for rooftops). */
   ground = new Map<number, Item[]>();
+  /** Buildings the player has laid eyes on, whose roofs and walls are drawn. */
+  knownRoofs = new Set<number>();
   onEvent?: (ev: GameEvent) => void | Promise<void>;
   private resume: (() => void) | null = null;
 
@@ -99,8 +101,24 @@ export class Game {
   unit(id: number): Unit {
     return this.units[id];
   }
-  unitAt(x: number, y: number): Unit | undefined {
-    return this.units.find((u) => u.alive && u.x === x && u.y === y);
+  unitAt(x: number, y: number, level = 0): Unit | undefined {
+    return this.units.find((u) => u.alive && u.x === x && u.y === y && u.level === level);
+  }
+  /**
+   * Buildings whose roof the player should see through: any with a merc inside,
+   * or with an enemy inside that the squad can currently see.
+   */
+  openRoofs(): Set<number> {
+    const open = new Set<number>();
+    for (const u of this.units) {
+      if (!u.alive || u.level || (u.side === 'enemy' && !this.seen.player.has(u.id))) continue;
+      const b = this.map.roofAt(u.x, u.y);
+      if (b) open.add(b);
+    }
+    return open;
+  }
+  private pileKey(x: number, y: number, level: number) {
+    return this.map.idx(x, y) + level * this.map.w * this.map.h;
   }
   alive(side: Side): Unit[] {
     return this.units.filter((u) => u.alive && u.side === side);
@@ -126,7 +144,7 @@ export class Game {
       this.busy = false;
     }
   }
-  cmdMove(u: Unit, path: Point[]) {
+  cmdMove(u: Unit, path: (Point & { level?: number })[]) {
     return this.act(u, () => this.doMove(u, path));
   }
   cmdShoot(u: Unit, t: Unit, o: ShotOpts) {
@@ -163,7 +181,7 @@ export class Game {
     for (let y = u.y - 1; y <= u.y + 1; y++)
       for (let x = u.x - 1; x <= u.x + 1; x++) {
         if (!this.map.inBounds(x, y)) continue;
-        (this.ground.get(this.map.idx(x, y)) ?? []).forEach((item, index) => out.push({ x, y, index, item }));
+        (this.ground.get(this.pileKey(x, y, u.level)) ?? []).forEach((item, index) => out.push({ x, y, index, item }));
       }
     return out;
   }
@@ -171,7 +189,7 @@ export class Game {
   /** Who this unit could give first aid to right now: itself or anyone alongside who is bleeding. */
   aidTargets(u: Unit): Unit[] {
     return this.units
-      .filter((t) => t.alive && t.side === u.side && t.bleed > 0 && Math.max(Math.abs(t.x - u.x), Math.abs(t.y - u.y)) <= 1)
+      .filter((t) => t.alive && t.side === u.side && t.level === u.level && t.bleed > 0 && Math.max(Math.abs(t.x - u.x), Math.abs(t.y - u.y)) <= 1)
       .sort((a, b) => b.bleed - a.bleed);
   }
 
@@ -235,19 +253,21 @@ export class Game {
 
   // ---------- actions (shared by player commands and the AI) ----------
 
-  async doMove(u: Unit, path: Point[]): Promise<MoveResult> {
+  async doMove(u: Unit, path: (Point & { level?: number })[]): Promise<MoveResult> {
     for (const p of path) {
+      const level = p.level ?? u.level;
       if (!u.alive || this.over) return 'stopped';
-      if (this.map.blocksMove(p.x, p.y) || this.unitAt(p.x, p.y)) return 'blocked';
-      const c = stepCost(this.map, u.stance, u.x, u.y, p.x, p.y);
+      if ((level ? !this.map.roofAt(p.x, p.y) : this.map.blocksMove(p.x, p.y)) || this.unitAt(p.x, p.y, level)) return 'blocked';
+      const c = stepCost(this.map, u.stance, u.x, u.y, p.x, p.y, u.level, level);
       if (u.ap < c) return 'noap';
-      const from = { x: u.x, y: u.y };
+      const from = { x: u.x, y: u.y, level: u.level };
       u.facing = facingTo(p.x - u.x, p.y - u.y);
       u.x = p.x;
       u.y = p.y;
+      u.level = level;
       u.ap -= c;
       const pairs = this.refreshSight();
-      await this.emit({ type: 'move', unitId: u.id, from, to: { x: p.x, y: p.y } });
+      await this.emit({ type: 'move', unitId: u.id, from, to: { x: p.x, y: p.y, level } });
       const r = await this.afterAction(u, pairs, true);
       if (r) return r;
     }
@@ -295,9 +315,9 @@ export class Game {
     for (let i = 0; i < rounds && t.alive && !this.over; i++) {
       u.ammo--;
       const calc = hitChance(this, u, t, o, i);
-      const from = { x: u.x, y: u.y };
+      const from = { x: u.x, y: u.y, level: u.level };
       if (this.rng.next() * 100 < calc.chance) {
-        await this.emit({ type: 'shot', shooterId: u.id, from, to: { x: t.x, y: t.y }, hit: true });
+        await this.emit({ type: 'shot', shooterId: u.id, from, to: { x: t.x, y: t.y, level: t.level }, hit: true });
         const dmg = Math.round(w.damage * randRange(this.rng, 0.75, 1.25) * PART_MULT[o.part]);
         await this.damageUnit(t, u, dmg, o.part, false);
       } else {
@@ -320,9 +340,15 @@ export class Game {
     let end: Point = { x: u.x, y: u.y };
     let hitObj: Point | null = null;
     let victim: Unit | null = null;
+    // a miss to or from a rooftop sails off over everything
+    const high = u.level > 0 || t.level > 0;
     for (const p of lineTiles(u.x, u.y, ex, ey)) {
       if (!this.map.inBounds(p.x, p.y)) break;
       end = { x: p.x, y: p.y };
+      if (high) {
+        if (Math.hypot(p.x - u.x, p.y - u.y) > dist + 3) break;
+        continue;
+      }
       const o = this.map.obj(p.x, p.y);
       if (o && OBJ[o.kind].stop > 0) {
         const mine = Math.max(Math.abs(p.x - u.x), Math.abs(p.y - u.y)) <= 1 && OBJ[o.kind].height < FULL;
@@ -340,7 +366,7 @@ export class Game {
         }
       }
     }
-    await this.emit({ type: 'shot', shooterId: u.id, from: { x: u.x, y: u.y }, to: end, hit: false });
+    await this.emit({ type: 'shot', shooterId: u.id, from: { x: u.x, y: u.y, level: u.level }, to: { ...end, level: t.level }, hit: false });
     if (hitObj) await this.damageObj(hitObj.x, hitObj.y, w.damage);
     if (victim) await this.damageUnit(victim, u, Math.round(w.damage * randRange(this.rng, 0.6, 1.1)), 'torso', true);
   }
@@ -358,35 +384,42 @@ export class Game {
       lx += randInt(this.rng, 3) - 1;
       ly += randInt(this.rng, 3) - 1;
     }
-    // a wall in the way stops the throw short
+    // thrown from outside or from a roof, a grenade aimed at a building lands on its roof
+    lx = Math.max(0, Math.min(this.map.w - 1, lx));
+    ly = Math.max(0, Math.min(this.map.h - 1, ly));
+    const indoors = !u.level && this.map.roofAt(u.x, u.y) > 0;
+    const level = !indoors && this.map.roofAt(lx, ly) ? 1 : 0;
     let last = { x: u.x, y: u.y };
     for (const p of lineTiles(u.x, u.y, lx, ly)) {
-      if (this.map.height(p.x, p.y) >= FULL) break;
+      // a wall in the way stops a ground-level throw short
+      if (!level && !u.level && this.map.height(p.x, p.y) >= FULL) break;
       last = { x: p.x, y: p.y };
     }
-    await this.emit({ type: 'grenade', unitId: u.id, from: { x: u.x, y: u.y }, to: last });
-    await this.explode(last.x, last.y, u);
+    if (level || u.level) last = { x: lx, y: ly };
+    await this.emit({ type: 'grenade', unitId: u.id, from: { x: u.x, y: u.y, level: u.level }, to: { ...last, level } });
+    await this.explode(last.x, last.y, level, u);
     await this.afterAction(u, this.refreshSight(), false);
     return true;
   }
 
-  private async explode(cx: number, cy: number, by: Unit): Promise<void> {
+  private async explode(cx: number, cy: number, level: number, by: Unit): Promise<void> {
     const R = 2.5;
+    const h = level * ROOF_H + 1;
     this.noise(by, 28, { x: cx, y: cy });
-    await this.emit({ type: 'explosion', x: cx, y: cy, radius: R });
+    await this.emit({ type: 'explosion', x: cx, y: cy, level, radius: R });
     // work out who is caught before any cover is blown away
     const hurt: [Unit, number][] = [];
     for (const v of this.units) {
       if (!v.alive) continue;
       const d = Math.hypot(v.x - cx, v.y - cy);
-      if (d > R || rayBlocked(this.map, cx, cy, 1, v.x, v.y, 1)) continue;
+      if (d > R || v.level !== level || rayBlocked(this.map, cx, cy, h, v.x, v.y, h)) continue;
       const dmg = (50 - 14 * d) * (v.stance === 'prone' ? 0.6 : 1) * randRange(this.rng, 0.8, 1.2);
       hurt.push([v, Math.round(dmg)]);
     }
     for (let y = cy - 2; y <= cy + 2; y++) {
       for (let x = cx - 2; x <= cx + 2; x++) {
         const d = Math.hypot(x - cx, y - cy);
-        if (d <= R && this.map.obj(x, y)) await this.damageObj(x, y, 75 - 22 * d);
+        if (!level && d <= R && this.map.obj(x, y)) await this.damageObj(x, y, 75 - 22 * d);
       }
     }
     for (const [v, dmg] of hurt) if (v.alive) await this.damageUnit(v, by, dmg, 'torso', true);
@@ -435,10 +468,11 @@ export class Game {
   private kill(t: Unit, by: Unit | null): GameEvent[] {
     t.alive = false;
     t.bleed = 0;
-    const pile = this.ground.get(this.map.idx(t.x, t.y)) ?? [];
+    const key = this.pileKey(t.x, t.y, t.level);
+    const pile = this.ground.get(key) ?? [];
     pile.push({ id: t.weapon.id, qty: t.ammo }, ...t.pack);
     for (const a of [t.vest, t.helmet]) if (a && a.qty >= 20) pile.push(a);
-    this.ground.set(this.map.idx(t.x, t.y), pile);
+    this.ground.set(key, pile);
     t.pack = [];
     t.vest = t.helmet = null;
     this.refreshSight();
@@ -465,12 +499,13 @@ export class Game {
   // ---------- gear ----------
 
   async doPickup(u: Unit, x: number, y: number, index: number): Promise<boolean> {
-    const pile = this.ground.get(this.map.idx(x, y));
+    const key = this.pileKey(x, y, u.level);
+    const pile = this.ground.get(key);
     const it = pile?.[index];
     if (!pile || !it || u.ap < PICKUP_AP || Math.max(Math.abs(x - u.x), Math.abs(y - u.y)) > 1) return false;
     if (!addItem(u.pack, it)) return false;
     pile.splice(index, 1);
-    if (!pile.length) this.ground.delete(this.map.idx(x, y));
+    if (!pile.length) this.ground.delete(key);
     u.ap -= PICKUP_AP;
     await this.emit({ type: 'gear', unitId: u.id, action: 'pickup', item: itemLabel(it) });
     return true;
@@ -481,7 +516,7 @@ export class Game {
     if (!it || u.ap < DROP_AP) return false;
     u.ap -= DROP_AP;
     u.pack.splice(index, 1);
-    const i = this.map.idx(u.x, u.y);
+    const i = this.pileKey(u.x, u.y, u.level);
     this.ground.set(i, [...(this.ground.get(i) ?? []), it]);
     await this.emit({ type: 'gear', unitId: u.id, action: 'drop', item: itemLabel(it) });
     return true;
@@ -514,7 +549,7 @@ export class Game {
   async doBandage(u: Unit, t: Unit): Promise<boolean> {
     const cost = aidCost(u);
     const uses = has(u, 'surgeon') ? 1 : 2;
-    const close = Math.max(Math.abs(t.x - u.x), Math.abs(t.y - u.y)) <= 1;
+    const close = Math.max(Math.abs(t.x - u.x), Math.abs(t.y - u.y)) <= 1 && t.level === u.level;
     if (!t.alive || t.side !== u.side || t.bleed <= 0 || !close || u.ap < cost || countKit(u) < uses) return false;
     u.ap -= cost;
     takeItem(u, 'medkit', uses);
@@ -552,7 +587,23 @@ export class Game {
 
     this.visible.fill(0);
     for (const u of this.alive('player')) markVisibleTiles(this.map, u, this.visible);
-    for (let i = 0; i < this.visible.length; i++) if (this.visible[i]) this.explored[i] = 1;
+    for (let i = 0; i < this.visible.length; i++) {
+      if (!this.visible[i]) continue;
+      this.explored[i] = 1;
+      const b = this.map.roof[i];
+      if (b && !this.knownRoofs.has(b)) {
+        // seeing any part of a building is enough to know its outline: walls, windows and doorways
+        this.knownRoofs.add(b);
+        const { w, h, roof } = this.map;
+        for (let j = 0; j < roof.length; j++) {
+          if (roof[j] !== b) continue;
+          const x = j % w;
+          const y = (j - x) / w;
+          const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => x + dx < 0 || y + dy < 0 || x + dx >= w || y + dy >= h || roof[j + dx + dy * w] !== b);
+          if (edge) this.explored[j] = 1;
+        }
+      }
+    }
 
     for (const e of this.units) {
       if (e.side !== 'enemy') continue;

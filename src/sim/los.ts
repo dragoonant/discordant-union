@@ -1,5 +1,5 @@
 import { FULL, GameMap } from './map';
-import { DIRS, EYE, Point, Unit } from './types';
+import { DIRS, eyeOf, Point, ROOF_H, Unit } from './types';
 
 export const SIGHT = 16;
 /** Half-angle of the vision cone in degrees. */
@@ -53,6 +53,11 @@ export function lineTiles(x0: number, y0: number, x1: number, y1: number): LineT
 export function rayBlocked(map: GameMap, x0: number, y0: number, h0: number, x1: number, y1: number, h1: number): boolean {
   const total = Math.hypot(x1 - x0, y1 - y0);
   if (total === 0) return false;
+  // a ray between roof level and ground level is stopped if it would pass through a roof on the way
+  if ((h0 - ROOF_H) * (h1 - ROOF_H) < 0) {
+    const k = (ROOF_H - h0) / (h1 - h0);
+    if (map.roofAt(Math.round(x0 + (x1 - x0) * k), Math.round(y0 + (y1 - y0) * k))) return true;
+  }
   for (const t of lineTiles(x0, y0, x1, y1)) {
     const rh = h0 + (h1 - h0) * (Math.hypot(t.x - x0, t.y - y0) / total);
     if (t.corner && map.height(t.corner[0].x, t.corner[0].y) >= rh && map.height(t.corner[1].x, t.corner[1].y) >= rh) return true;
@@ -79,13 +84,13 @@ export function canSee(map: GameMap, v: Unit, t: Unit): boolean {
   const dx = t.x - v.x;
   const dy = t.y - v.y;
   const dist = Math.hypot(dx, dy);
-  if (dist <= 1.5) return true; // you notice someone at arm's length whichever way you face
+  if (dist <= 1.5 && v.level === t.level) return true; // you notice someone at arm's length whichever way you face
   let range = SIGHT - (t.stance === 'prone' ? 3 : t.stance === 'crouch' ? 1 : 0);
   if (dist > range) return false;
   if (!inCone(v.facing, dx, dy)) return false;
   range -= 4 * foliageBetween(map, v.x, v.y, t.x, t.y);
   if (dist > range) return false;
-  return !rayBlocked(map, v.x, v.y, EYE[v.stance], t.x, t.y, EYE[t.stance]);
+  return !rayBlocked(map, v.x, v.y, eyeOf(v), t.x, t.y, eyeOf(t));
 }
 
 /** Marks every tile the unit can currently see into `out`. */
@@ -100,7 +105,7 @@ export function markVisibleTiles(map: GameMap, v: Unit, out: Uint8Array) {
       const dist = Math.hypot(dx, dy);
       if (dist > r) continue;
       if (dist > 1.5 && !inCone(v.facing, dx, dy)) continue;
-      if (!rayBlocked(map, v.x, v.y, EYE[v.stance], x, y, 3)) out[i] = 1;
+      if (!rayBlocked(map, v.x, v.y, eyeOf(v), x, y, 3)) out[i] = 1;
     }
   }
 }

@@ -23,6 +23,7 @@ export interface UnitSpec {
   likes?: string[];
   dislikes?: string[];
   at?: [number, number];
+  level?: number;
   facing?: number;
   stance?: Stance;
   ai?: Partial<AIState>;
@@ -39,6 +40,7 @@ export function makeUnit(id: number, s: UnitSpec): Unit {
     color: s.color,
     x: s.at?.[0] ?? 0,
     y: s.at?.[1] ?? 0,
+    level: s.level ?? 0,
     facing: s.facing ?? 0,
     stance: s.stance ?? 'stand',
     hp: s.hp,
@@ -66,6 +68,7 @@ const st = (agility: number, dexterity: number, marksmanship: number, level: num
 
 function building(m: GameMap, x0: number, y0: number, x1: number, y1: number, doors: Point[], windows: Point[]) {
   const is = (list: Point[], x: number, y: number) => list.some((p) => p.x === x && p.y === y);
+  m.addRoof(x0, y0, x1, y1);
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
       m.ground[m.idx(x, y)] = 'floor';

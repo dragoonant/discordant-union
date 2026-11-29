@@ -21,21 +21,24 @@ function decide(c: Campaign, winner: 'player' | 'enemy', alsoKill: string[] = []
 describe('battle maps', () => {
   const kinds: SectorKind[] = ['forest', 'farm', 'town', 'mine', 'depot', 'checkpoint', 'fort', 'camp'];
   it.each(kinds)('%s: everyone stands on open ground and the squad can reach the enemy', (kind) => {
+    let lookouts = 0;
     for (const entry of ['W', 'E', 'N', 'S'] as const) {
       for (const defend of [false, true]) {
         const squad = MERCS.slice(0, 4).map((m, i) => makeUnit(i, m.spec));
         const scn = generateBattle({ name: kind, kind, seed: 5, squad, enemies: enemyForce(9, 3, 2), entry, defend });
         const g = new Game(scn, 1);
         expect(g.units.length).toBe(13);
-        const spots = new Set(g.units.map((u) => g.map.idx(u.x, u.y)));
+        const spots = new Set(g.units.map((u) => g.map.idx(u.x, u.y) + u.level * 10000));
         expect(spots.size).toBe(13);
-        for (const u of g.units) expect(g.map.blocksMove(u.x, u.y)).toBe(false);
+        for (const u of g.units) expect(u.level ? g.map.roofAt(u.x, u.y) > 0 : !g.map.blocksMove(u.x, u.y)).toBe(true);
         g.units.forEach((u, i) => expect(u.id).toBe(i));
-        const reachable = g.alive('enemy').filter((e) => [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => findPath(g, g.units[0], e.x + dx, e.y + dy)));
+        const reachable = g.alive('enemy').filter((e) => e.level ? findPath(g, g.units[0], e.x, e.y, false, 1) || g.unitAt(e.x, e.y, 1) : [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => findPath(g, g.units[0], e.x + dx, e.y + dy)));
         expect(reachable.length).toBeGreaterThanOrEqual(8);
+        if (!defend && kind !== 'forest' && kind !== 'camp') lookouts += g.units.filter((u) => u.level).length;
         if (!defend) expect(g.seen.enemy.size).toBe(0); // nobody starts in plain view of the garrison
       }
     }
+    if (kind !== 'forest' && kind !== 'camp') expect(lookouts).toBeGreaterThan(0); // someone is posted on a roof
   });
 });
 

@@ -7,7 +7,7 @@ import { def, grenades, ITEMS, itemLabel, PACK_SLOTS, spareRounds } from '../sim
 import { computeReach, findPath } from '../sim/path';
 import { GameMap } from '../sim/map';
 import { moraleWord, TRAITS } from '../sim/traits';
-import { BodyPart, facingTo, GameEvent, Point, Stance, Unit } from '../sim/types';
+import { BodyPart, facingTo, GameEvent, Point, Stance, Step, Unit } from '../sim/types';
 import { initAudio, sfx, toggleMute } from './audio';
 import { portrait } from './portrait';
 import { Renderer, UIView } from './render';
@@ -85,7 +85,7 @@ async function present(ev: GameEvent): Promise<void> {
     case 'move': {
       const u = g.unit(ev.unitId);
       if (u.side === 'enemy' && !g.seen.player.has(u.id)) return;
-      const dur = u.stance === 'prone' ? 210 : u.stance === 'crouch' ? 150 : 105;
+      const dur = ev.from.level !== ev.to.level ? 420 : u.stance === 'prone' ? 210 : u.stance === 'crouch' ? 150 : 105;
       view.animateMove(u.id, ev.from, ev.to, dur);
       sfx.step();
       if (u.side === 'enemy') view.focus(u.x, u.y);
@@ -114,7 +114,7 @@ async function present(ev: GameEvent): Promise<void> {
       view.flash(t.id);
       sfx.hit();
       if (ev.armorBroke) log(`${cap(who(t))}'s ${ev.armorBroke.toLowerCase()} is wrecked.`, t.side === 'player' ? 'bad' : '');
-      view.float(t.x, t.y, ev.killed ? `-${ev.amount} ✕` : `-${ev.amount}${ev.part !== 'torso' ? ' ' + ev.part : ''}`, t.side === 'player' ? '#ff9d92' : '#ffe9a0');
+      view.float(t, ev.killed ? `-${ev.amount} ✕` : `-${ev.amount}${ev.part !== 'torso' ? ' ' + ev.part : ''}`, t.side === 'player' ? '#ff9d92' : '#ffe9a0');
       const how = ev.stray ? 'is caught by' : 'takes';
       log(`${cap(who(t))} ${how} ${ev.amount}${ev.stray ? '' : ` to the ${ev.part}`} from ${who(by)}${ev.killed ? ' and goes down.' : '.'}`, t.side === 'player' ? 'bad' : ev.killed ? 'good' : '');
       if (ev.killed && by.side === 'player' && t.side === 'enemy') say(by, 'kill', 0.8);
@@ -134,7 +134,7 @@ async function present(ev: GameEvent): Promise<void> {
       await sleep(420);
       return;
     case 'explosion':
-      view.blast(ev.x, ev.y, ev.radius);
+      view.blast(ev.x, ev.y, ev.radius, ev.level);
       sfx.explosion();
       await sleep(260);
       return;
@@ -147,7 +147,7 @@ async function present(ev: GameEvent): Promise<void> {
     case 'bleed': {
       const u = g.unit(ev.unitId);
       if (u.side === 'enemy' && !tileVisible(u)) return;
-      view.float(u.x, u.y, `-${ev.amount} bleeding`, '#ff7b6e');
+      view.float(u, `-${ev.amount} bleeding`, '#ff7b6e');
       if (u.side === 'player' || ev.killed) log(ev.killed ? `${cap(who(u))} bleeds out.` : `${u.name} is bleeding (-${ev.amount}).`, u.side === 'player' ? 'bad' : 'good');
       await sleep(ev.killed ? 380 : 160);
       return;
@@ -158,7 +158,7 @@ async function present(ev: GameEvent): Promise<void> {
       sfx.click();
       if (ev.action === 'bandage') {
         const t = g.unit(ev.targetId!);
-        view.float(t.x, t.y, ev.heal ? `+${ev.heal}` : 'bandaged', '#8fe07c');
+        view.float(t, ev.heal ? `+${ev.heal}` : 'bandaged', '#8fe07c');
         log(`${u.name} patches up ${t === u ? 'their own wounds' : t.name}${ev.heal ? ` (+${ev.heal})` : ''}.`, 'good');
         say(u, 'aid', 0.8, t.name);
         if (t !== u) setTimeout(() => say(t, 'thanks', 0.5), 1200);
@@ -180,7 +180,7 @@ async function present(ev: GameEvent): Promise<void> {
     case 'spotted': {
       const t = g.unit(ev.unitId);
       const by = g.unit(ev.byId);
-      view.float(t.x, t.y, '!', '#ff8a7a', 900);
+      view.float(t, '!', '#ff8a7a', 900);
       // on your own turn the camera only moves if he is actually off screen, so it never slides under the cursor
       view.focus(t.x, t.y, g.active === 'enemy' && !g.awaitingPlayer);
       log(`${cap(who(t))} spotted.`);
@@ -247,7 +247,7 @@ function updateHover() {
   ui.grenadeOk = false;
   const u = selected();
   const g = game;
-  ui.hover = mouse.inside ? view.toTile(mouse.x, mouse.y) : null;
+  ui.hover = mouse.inside ? view.pick(mouse.x, mouse.y) : null;
   if (!started || !ui.hover || !u || !g.canControl(u) || g.busy) return;
   const h = ui.hover;
   if (ui.mode === 'grenade') {
@@ -258,7 +258,7 @@ function updateHover() {
   if (ui.mode === 'look') return;
   const picked = view.pickUnit(mouse.x, mouse.y);
   if (picked && picked.side === 'enemy') {
-    ui.hover = { x: picked.x, y: picked.y };
+    ui.hover = { x: picked.x, y: picked.y, level: picked.level };
     ui.target = picked;
     const burst = ui.burst && !!u.weapon.burst;
     const base = burst ? u.weapon.apBurst! : u.weapon.apSingle;
@@ -266,8 +266,8 @@ function updateHover() {
     ui.calc = hitChance(g, u, picked, { aim: ui.aim, part: ui.part, burst });
     return;
   }
-  if (picked || !g.map.inBounds(h.x, h.y) || !g.explored[g.map.idx(h.x, h.y)]) return;
-  ui.path = findPath(g, u, h.x, h.y, true);
+  if (picked || !g.map.inBounds(h.x, h.y) || (!h.level && !g.explored[g.map.idx(h.x, h.y)])) return;
+  ui.path = findPath(g, u, h.x, h.y, true, h.level);
 }
 
 function renderTip() {
@@ -294,7 +294,9 @@ function renderTip() {
     html = '<div class="head"><span>Turn to face</span><span>1 AP</span></div>';
   } else if (u && ui.path) {
     const ok = ui.path.cost <= u.ap;
-    html = `<div class="head"><span>Move</span><span class="${ok ? '' : 'warn'}">${ui.path.cost} AP</span></div>${ok ? '' : `<div class="sub">${u.name} has ${u.ap} — will stop short</div>`}`;
+    const end = ui.path.path[ui.path.path.length - 1].level;
+    const verb = end > u.level ? 'Climb up' : end < u.level ? 'Climb down' : 'Move';
+    html = `<div class="head"><span>${verb}</span><span class="${ok ? '' : 'warn'}">${ui.path.cost} AP</span></div>${ok ? '' : `<div class="sub">${u.name} has ${u.ap} — will stop short</div>`}`;
   }
   if (!html || !mouse.inside || game.busy) {
     tip.style.display = 'none';
@@ -472,7 +474,7 @@ async function onClick() {
   const picked = view.pickUnit(mouse.x, mouse.y);
   if (picked && picked.side === 'player' && ui.mode === 'normal') return select(picked.id);
   const u = selected();
-  const h = view.toTile(mouse.x, mouse.y);
+  const h: Step = view.pick(mouse.x, mouse.y);
   if (!u || !g.canControl(u)) return;
   if (ui.mode === 'grenade') {
     if (!ui.grenadeOk) return;

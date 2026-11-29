@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { hitChance } from '../src/sim/combat';
 import { Game, maxAp } from '../src/sim/game';
 import { canSee, lineTiles } from '../src/sim/los';
-import { findPath } from '../src/sim/path';
+import { CLIMB_DOWN, CLIMB_UP, findPath } from '../src/sim/path';
 import { RNG } from '../src/sim/rng';
 import { DEFAULT_SQUAD, MERCS } from '../src/data/mercs';
 import { grenades, spareRounds } from '../src/sim/items';
@@ -52,7 +52,7 @@ describe('movement', () => {
     const g = game(['...#...', '...#...', '.......'], [soldier(0, 'player', 1, 0)]);
     const u = g.units[0];
     const standing = findPath(g, u, 5, 0)!;
-    expect(standing.path.at(-1)).toEqual({ x: 5, y: 0 });
+    expect(standing.path.at(-1)).toMatchObject({ x: 5, y: 0 });
     expect(standing.path.every((p) => !g.map.blocksMove(p.x, p.y))).toBe(true);
     u.stance = 'prone';
     expect(findPath(g, u, 5, 0)!.cost).toBeGreaterThan(standing.cost);
@@ -167,6 +167,78 @@ describe('interrupts', () => {
     expect(g.active).toBe('player');
     expect(g.turn).toBe(2);
     expect(g.busy).toBe(false);
+  });
+});
+
+describe('rooftops', () => {
+  // a 5x5 building with a door in the south wall, in the middle of open ground
+  const yard = () => {
+    const rows = Array.from({ length: 11 }, () => '.'.repeat(16));
+    return rows;
+  };
+  const withHouse = (units: ReturnType<typeof soldier>[], rng: Parameters<typeof game>[2] = 1) => {
+    const g = game(yard(), units, rng);
+    g.map.addRoof(5, 3, 9, 7);
+    for (let y = 3; y <= 7; y++) for (let x = 5; x <= 9; x++) if ((x === 5 || x === 9 || y === 3 || y === 7) && !(x === 7 && y === 7)) g.map.put(x, y, 'wall');
+    g.refreshSight();
+    return g;
+  };
+
+  it('can be climbed from outside, walked across and climbed down from', async () => {
+    const g = withHouse([soldier(0, 'player', 3, 5), soldier(1, 'enemy', 7, 5)]); // the enemy is indoors, out of sight
+    const u = g.units[0];
+    const up = findPath(g, u, 6, 5, false, 1)!;
+    expect(up.path.map((p) => p.level)).toEqual([0, 1, 1]);
+    expect(up.cost).toBe(2 + CLIMB_UP + 2);
+    u.ap = 99;
+    expect(await g.cmdMove(u, up.path)).toBe('done');
+    expect([u.x, u.y, u.level]).toEqual([6, 5, 1]);
+    const down = findPath(g, u, 3, 5, false, 0)!;
+    expect(down.cost).toBe(2 + CLIMB_DOWN + 2);
+    // nobody inside can be walked through, but someone on the roof is not in the way of the room below
+    expect(g.unitAt(6, 5)).toBeUndefined();
+    expect(g.unitAt(6, 5, 1)).toBe(u);
+  });
+
+  it('hides the room below from the roof, and the roof from the room', () => {
+    const g = withHouse([
+      soldier(0, 'player', 5, 5, { facing: 6 }), // on the west edge of the roof, looking out
+      soldier(1, 'enemy', 7, 5), // inside
+      soldier(2, 'enemy', 1, 5, { facing: 2 }), // outside to the west
+    ]);
+    const [top, inside] = g.units;
+    top.level = 1;
+    g.refreshSight();
+    expect(g.sight.get(0)!.has(2)).toBe(true);
+    expect(g.sight.get(2)!.has(0)).toBe(true);
+    top.facing = 2;
+    inside.facing = 6;
+    g.refreshSight();
+    expect(g.sight.get(0)!.has(1)).toBe(false);
+    expect(g.sight.get(1)!.has(0)).toBe(false);
+    expect(g.lineOfFire(top, inside)).toBe(false);
+    expect(g.visible[g.map.idx(7, 5)]).toBe(0);
+  });
+
+  it('gives the high ground an edge both ways', () => {
+    const g = withHouse([soldier(0, 'player', 5, 5, { facing: 6 }), soldier(1, 'enemy', 0, 5, { facing: 2 })]);
+    const [top, low] = g.units;
+    const level = hitChance(g, top, low, torso).chance;
+    top.level = 1;
+    const down = hitChance(g, top, low, torso);
+    const up = hitChance(g, low, top, torso);
+    expect(down.chance).toBe(level + 8);
+    expect(up.mods.some((m) => m.label === 'Target above')).toBe(true);
+  });
+
+  it('a grenade thrown at a building lands on the roof, not in the room', async () => {
+    const g = withHouse([soldier(0, 'player', 2, 5), soldier(1, 'enemy', 7, 5), soldier(2, 'enemy', 6, 5), soldier(3, 'enemy', 15, 10)], fixed(0, 0.5));
+    const [thrower, inside, onRoof] = g.units;
+    onRoof.level = 1;
+    g.refreshSight();
+    await g.cmdGrenade(thrower, 6, 5);
+    expect(onRoof.hp).toBeLessThan(60);
+    expect(inside.hp).toBe(60);
   });
 });
 

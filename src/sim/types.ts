@@ -7,6 +7,11 @@ export interface Point {
   y: number;
 }
 
+/** One step of a path: a tile, and whether it is on the ground or a roof. */
+export interface Step extends Point {
+  level: number;
+}
+
 export interface Weapon {
   id: string;
   name: string;
@@ -56,6 +61,8 @@ export interface Unit {
   color: string;
   x: number;
   y: number;
+  /** 0 on the ground, 1 on a rooftop. */
+  level: number;
   /** 0 = north (y-1), clockwise in 45 degree steps. */
   facing: number;
   stance: Stance;
@@ -84,6 +91,10 @@ export interface Unit {
 }
 
 export const EYE: Record<Stance, number> = { stand: 3, crouch: 2, prone: 1 };
+/** How high a rooftop is, on the same scale as eye heights. */
+export const ROOF_H = 4;
+/** The height a unit's head is at, for sight and fire. */
+export const eyeOf = (u: { level: number; stance: Stance }) => u.level * ROOF_H + EYE[u.stance];
 
 export const DIRS: Point[] = [
   { x: 0, y: -1 },
@@ -105,18 +116,18 @@ export function facingTo(dx: number, dy: number): number {
 export type MoveResult = 'done' | 'noap' | 'blocked' | 'spotted' | 'interrupted' | 'stopped';
 
 export type GameEvent =
-  | { type: 'move'; unitId: number; from: Point; to: Point }
+  | { type: 'move'; unitId: number; from: Step; to: Step }
   | { type: 'stance'; unitId: number }
   | { type: 'face'; unitId: number }
   | { type: 'reload'; unitId: number }
-  | { type: 'shot'; shooterId: number; from: Point; to: Point; hit: boolean }
+  | { type: 'shot'; shooterId: number; from: Step; to: Step; hit: boolean }
   | { type: 'damage'; unitId: number; byId: number; amount: number; part: BodyPart; killed: boolean; stray: boolean; armorBroke: string | null }
   | { type: 'bleed'; unitId: number; amount: number; killed: boolean }
   | { type: 'gear'; unitId: number; action: 'pickup' | 'drop' | 'equip' | 'bandage'; item: string; targetId?: number; heal?: number }
   | { type: 'react'; unitId: number; kind: 'friendDown' | 'rivalDown' | 'allyDown' | 'friendKill'; aboutId: number }
   | { type: 'objHit'; x: number; y: number; destroyed: boolean; kind: string }
-  | { type: 'grenade'; unitId: number; from: Point; to: Point }
-  | { type: 'explosion'; x: number; y: number; radius: number }
+  | { type: 'grenade'; unitId: number; from: Step; to: Step }
+  | { type: 'explosion'; x: number; y: number; level: number; radius: number }
   | { type: 'spotted'; unitId: number; byId: number }
   | { type: 'noise'; x: number; y: number }
   | { type: 'interrupt'; side: Side; unitIds: number[]; againstId: number }

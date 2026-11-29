@@ -28,6 +28,7 @@ const EDGE: Record<Edge, Point> = { W: { x: 2, y: 12 }, E: { x: 33, y: 13 }, N: 
 
 interface Post extends Point {
   role: 'guard' | 'hunter';
+  level?: number;
 }
 
 /** Builds the ground for a sector and puts both sides on it. */
@@ -35,6 +36,7 @@ export function generateBattle(b: BattleSetup): Scenario {
   const m = new GameMap(W, H, 'grass');
   const rng = new RNG(b.seed);
   const posts: Post[] = [];
+  const roofs: [number, number, number, number][] = [];
   const keep = new Uint8Array(W * H); // tiles the scatter must leave open
   const P = (x: number, y: number): Point => ({ x, y });
 
@@ -60,6 +62,8 @@ export function generateBattle(b: BattleSetup): Scenario {
     const doors = [P(mx, y1), P(side, my)];
     const windows = [P(x0 + 2, y0), P(x1 - 2, y0), P(side === x0 ? x1 : x0, my), P(x0 + 1, y1), P(x1 - 1, y1)];
     const is = (l: Point[], x: number, y: number) => l.some((p) => p.x === x && p.y === y);
+    m.addRoof(x0, y0, x1, y1);
+    roofs.push([x0, y0, x1, y1]);
     for (let y = y0 - 1; y <= y1 + 1; y++)
       for (let x = x0 - 1; x <= x1 + 1; x++) {
         if (!m.inBounds(x, y)) continue;
@@ -210,7 +214,7 @@ export function generateBattle(b: BattleSetup): Scenario {
     const t = squadTiles[i];
     claim(t);
     const target = b.defend ? edgeC : centre;
-    units.push({ ...u, id: units.length, x: t.x, y: t.y, facing: facingTo(target.x - t.x, target.y - t.y), stance: 'stand', alive: true, ap: 0 });
+    units.push({ ...u, id: units.length, x: t.x, y: t.y, level: 0, facing: facingTo(target.x - t.x, target.y - t.y), stance: 'stand', alive: true, ap: 0 });
   });
 
   const far = (p: Point, d: number) => Math.hypot(p.x - edgeC.x, p.y - edgeC.y) >= d;
@@ -219,11 +223,27 @@ export function generateBattle(b: BattleSetup): Scenario {
     const j = randInt(rng, i + 1);
     [spots[i], spots[j]] = [spots[j], spots[i]];
   }
+  // a lookout on a roof or two, on the corner nearest the way the attackers come
+  const lookouts: Post[] = [];
+  for (const [x0, y0, x1, y1] of roofs) {
+    const corner = P(Math.abs(x0 - edgeC.x) < Math.abs(x1 - edgeC.x) ? x0 : x1, Math.abs(y0 - edgeC.y) < Math.abs(y1 - edgeC.y) ? y0 : y1);
+    if (far(corner, 9) && lookouts.length < (b.kind === 'fort' ? 3 : 1) && rng.next() < 0.7) lookouts.push({ ...corner, role: 'guard', level: 1 });
+  }
+  const roofTaken = new Set<number>();
   b.enemies.forEach((spec, i) => {
     let at: Point;
     let role: Post['role'] | 'patrol' = 'hunter';
     let stance: Stance = 'stand';
-    if (b.defend) {
+    let level = 0;
+    // the best shot the garrison has goes up top
+    const lookout = !b.defend && lookouts.length && (spec.kind === 'Marksman' || b.enemies.length - i <= lookouts.length) ? lookouts.pop()! : null;
+    if (lookout && !roofTaken.has(m.idx(lookout.x, lookout.y))) {
+      at = lookout;
+      role = 'guard';
+      stance = 'crouch';
+      level = 1;
+      roofTaken.add(m.idx(at.x, at.y));
+    } else if (b.defend) {
       // attackers spread along their edge and come straight in
       const along = b.entry === 'N' || b.entry === 'S';
       const c = along ? P(4 + randInt(rng, W - 8), edgeC.y) : P(edgeC.x, 3 + randInt(rng, H - 6));
@@ -238,7 +258,7 @@ export function generateBattle(b: BattleSetup): Scenario {
       const c = P(8 + randInt(rng, W - 12), 3 + randInt(rng, H - 6));
       at = nearestFree(c, 1, (p) => far(p, 12))[0] ?? nearestFree(centre, 1)[0];
     }
-    claim(at);
+    if (!level) claim(at);
     const face = role === 'guard' || b.defend ? facingTo(edgeC.x - at.x, edgeC.y - at.y) : randInt(rng, 8);
     let route: Point[] | undefined;
     if (!b.defend && role === 'hunter' && i % 4 === 3) {
@@ -251,12 +271,12 @@ export function generateBattle(b: BattleSetup): Scenario {
     const squadAt = units[0] ?? centre;
     units.push(
       makeUnit(units.length, {
-        ...spec, side: 'enemy', at: [at.x, at.y], facing: face, stance,
+        ...spec, side: 'enemy', at: [at.x, at.y], level, facing: face, stance,
         ai: b.defend ? { role: 'hunter', mode: 'alert', lastKnown: { x: squadAt.x, y: squadAt.y } } : { role, route },
       }),
     );
   });
-  for (const u of units) m.put(u.x, u.y, null);
+  for (const u of units) if (!u.level) m.put(u.x, u.y, null);
   // an attack begins unseen: any sentry who would have spotted the squad arriving happens to be looking elsewhere
   if (!b.defend) {
     const mercs = units.filter((u) => u.side === 'player');

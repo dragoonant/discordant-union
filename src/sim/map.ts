@@ -6,7 +6,8 @@ export interface Obj {
   hp: number;
 }
 
-export const FULL = 10;
+/** Wall height: taller than a standing soldier, and the height rooftops sit at. */
+export const FULL = 4;
 export const HALF = 1.8;
 
 /**
@@ -15,8 +16,8 @@ export const HALF = 1.8;
  */
 export const OBJ: Record<ObjKind, { height: number; blocksMove: boolean; hp: number; stop: number; label: string }> = {
   wall: { height: FULL, blocksMove: true, hp: 140, stop: 1, label: 'wall' },
-  fence: { height: FULL, blocksMove: true, hp: 30, stop: 1, label: 'plank fence' },
-  tree: { height: FULL, blocksMove: true, hp: 160, stop: 1, label: 'tree' },
+  fence: { height: 3.2, blocksMove: true, hp: 30, stop: 1, label: 'plank fence' },
+  tree: { height: 8, blocksMove: true, hp: 160, stop: 1, label: 'tree' },
   window: { height: HALF, blocksMove: true, hp: 200, stop: 0.5, label: 'window' },
   crate: { height: HALF, blocksMove: true, hp: 40, stop: 0.45, label: 'crate' },
   sandbag: { height: HALF, blocksMove: true, hp: 90, stop: 0.45, label: 'sandbags' },
@@ -28,6 +29,9 @@ export class GameMap {
   ground: Ground[];
   objs: (Obj | null)[];
   rubble: Uint8Array;
+  /** Building number for every tile under a roof (walls included), 0 for open sky. */
+  roof: Uint8Array;
+  buildings = 0;
 
   constructor(
     public w: number,
@@ -37,6 +41,7 @@ export class GameMap {
     this.ground = new Array(w * h).fill(fill);
     this.objs = new Array(w * h).fill(null);
     this.rubble = new Uint8Array(w * h);
+    this.roof = new Uint8Array(w * h);
   }
 
   idx(x: number, y: number) {
@@ -53,7 +58,7 @@ export class GameMap {
   }
   /** Obstacle height for sight and fire. Off-map counts as solid. */
   height(x: number, y: number): number {
-    if (!this.inBounds(x, y)) return FULL;
+    if (!this.inBounds(x, y)) return 99;
     const o = this.objs[this.idx(x, y)];
     return o ? OBJ[o.kind].height : 0;
   }
@@ -61,6 +66,15 @@ export class GameMap {
     if (!this.inBounds(x, y)) return true;
     const o = this.objs[this.idx(x, y)];
     return !!o && OBJ[o.kind].blocksMove;
+  }
+  roofAt(x: number, y: number): number {
+    return this.inBounds(x, y) ? this.roof[this.idx(x, y)] : 0;
+  }
+  /** Puts a flat roof over a rectangle and returns its building number. */
+  addRoof(x0: number, y0: number, x1: number, y1: number): number {
+    const id = ++this.buildings;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) this.roof[this.idx(x, y)] = id;
+    return id;
   }
   /** Returns true if the object was destroyed. */
   damageObj(x: number, y: number, amount: number): boolean {

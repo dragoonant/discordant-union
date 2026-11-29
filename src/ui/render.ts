@@ -1,11 +1,13 @@
 import type { HitCalc } from '../sim/combat';
 import type { Game } from '../sim/game';
 import { Ground, ObjKind } from '../sim/map';
-import { Reach } from '../sim/path';
-import { DIRS, Point, Unit } from '../sim/types';
+import { Reach, stepCost } from '../sim/path';
+import { DIRS, Point, Step, Unit } from '../sim/types';
 
 const TW = 64;
 const TH = 32;
+/** How far up the screen a rooftop sits: the height walls are drawn. */
+const ROOF_PX = 46;
 
 const GROUND: Record<Ground, string> = { grass: '#4f6d3d', dirt: '#7d6b4d', road: '#66635d', floor: '#958870' };
 
@@ -24,8 +26,8 @@ function shade(hex: string, f: number): string {
 
 export interface UIView {
   selectedId: number;
-  hover: Point | null;
-  path: { path: Point[]; cost: number } | null;
+  hover: Step | null;
+  path: { path: Step[]; cost: number } | null;
   reach: Reach | null;
   target: Unit | null;
   calc: HitCalc | null;
@@ -45,7 +47,7 @@ export class Renderer {
   private camTarget: Point | null = null;
   w = 0;
   h = 0;
-  moves = new Map<number, { from: Point; to: Point; t0: number; dur: number }>();
+  moves = new Map<number, { from: Step; to: Step; t0: number; dur: number }>();
   private fx: Fx[] = [];
   private flashes = new Map<number, number>();
   private bubbles = new Map<number, { text: string; until: number }>();
@@ -103,10 +105,25 @@ export class Renderer {
     for (const u of g.units) {
       if (!u.alive || (u.side === 'enemy' && !g.seen.player.has(u.id))) continue;
       const p = this.toScreen(u.x + 0.5, u.y + 0.5);
+      p.y -= u.level * ROOF_PX;
       const top = u.stance === 'stand' ? 44 : u.stance === 'crouch' ? 32 : 16;
       if (Math.abs(sx - p.x) <= 12 && sy <= p.y + 6 && sy >= p.y - top) if (!best || u.x + u.y > best.x + best.y) best = u;
     }
     return best;
+  }
+
+  /**
+   * The tile under a screen point. A roof you can see hides whatever is behind it,
+   * so a point over a drawn roof or wall top picks the rooftop.
+   */
+  pick(sx: number, sy: number): Step {
+    const g = this.game();
+    const r = this.toTile(sx, sy + ROOF_PX);
+    const b = g.map.roofAt(r.x, r.y);
+    if (b && g.knownRoofs.has(b)) {
+      if (g.map.blocksMove(r.x, r.y) || !g.openRoofs().has(b) || g.unitAt(r.x, r.y, 1)) return { ...r, level: 1 };
+    }
+    return { ...this.toTile(sx, sy), level: 0 };
   }
 
   // ---------- effects ----------
@@ -114,13 +131,15 @@ export class Renderer {
   addFx(dur: number, draw: Fx['draw']) {
     this.fx.push({ t0: performance.now(), dur, draw });
   }
-  animateMove(id: number, from: Point, to: Point, dur: number) {
+  animateMove(id: number, from: Step, to: Step, dur: number) {
     this.moves.set(id, { from, to, t0: performance.now(), dur });
   }
-  tracer(from: Point, to: Point, dur: number, hit: boolean) {
+  tracer(from: Step, to: Step, dur: number, hit: boolean) {
     this.addFx(dur, (ctx, k) => {
       const a = this.toScreen(from.x + 0.5, from.y + 0.5);
       const b = this.toScreen(to.x + 0.5, to.y + 0.5);
+      a.y -= from.level * ROOF_PX;
+      b.y -= to.level * ROOF_PX;
       const h = Math.min(1, k * 1.15);
       const t = Math.max(0, h - 0.3);
       ctx.strokeStyle = hit ? '#fff3b0' : '#ffd27a';
@@ -137,10 +156,12 @@ export class Renderer {
       }
     });
   }
-  arc(from: Point, to: Point, dur: number) {
+  arc(from: Step, to: Step, dur: number) {
     this.addFx(dur, (ctx, k) => {
       const a = this.toScreen(from.x + 0.5, from.y + 0.5);
       const b = this.toScreen(to.x + 0.5, to.y + 0.5);
+      a.y -= from.level * ROOF_PX;
+      b.y -= to.level * ROOF_PX;
       const x = a.x + (b.x - a.x) * k;
       const y = a.y - 20 + (b.y - a.y + 20) * k - Math.sin(k * Math.PI) * 60;
       ctx.fillStyle = '#2d3a22';
@@ -149,9 +170,10 @@ export class Renderer {
       ctx.fill();
     });
   }
-  blast(x: number, y: number, radius: number) {
+  blast(x: number, y: number, radius: number, level = 0) {
     this.addFx(450, (ctx, k) => {
       const p = this.toScreen(x + 0.5, y + 0.5);
+      p.y -= level * ROOF_PX;
       const r = radius * (TW / 2) * (0.3 + 0.7 * k);
       ctx.save();
       ctx.translate(p.x, p.y);
@@ -196,9 +218,11 @@ export class Renderer {
       this.label(ctx, '?', p.x, p.y - 16, `rgba(255,200,90,${1 - k})`, 15);
     });
   }
-  float(x: number, y: number, text: string, color: string, dur = 1100) {
+  float(at: { x: number; y: number; level?: number }, text: string, color: string, dur = 1100) {
+    const { x, y } = at;
     this.addFx(dur, (ctx, k) => {
       const p = this.toScreen(x + 0.5, y + 0.5);
+      p.y -= (at.level ?? 0) * ROOF_PX;
       ctx.globalAlpha = k < 0.7 ? 1 : (1 - k) / 0.3;
       this.label(ctx, text, p.x, p.y - 48 - 26 * k, color, 13);
       ctx.globalAlpha = 1;
@@ -319,9 +343,10 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  private drawUnit(u: Unit, wx: number, wy: number, selected: boolean, canAct: boolean, now: number) {
+  private drawUnit(u: Unit, wx: number, wy: number, lift: number, selected: boolean, canAct: boolean, now: number) {
     const ctx = this.ctx;
     const p = this.toScreen(wx, wy);
+    p.y -= lift;
     const d = DIRS[u.facing];
     let fx = (d.x - d.y) * 2;
     let fy = d.x + d.y;
@@ -486,28 +511,28 @@ export class Renderer {
     }
     if (ui.path && sel) {
       let spent = 0;
-      let px = sel.x;
-      let py = sel.y;
+      let at: Step = { x: sel.x, y: sel.y, level: sel.level };
       for (const p of ui.path.path) {
-        const diag = p.x !== px && p.y !== py;
-        spent += (sel.stance === 'stand' ? [2, 3] : sel.stance === 'crouch' ? [3, 4] : [4, 6])[diag ? 1 : 0] + (map.obj(p.x, p.y)?.kind === 'bush' ? 1 : 0);
+        spent += stepCost(map, sel.stance, at.x, at.y, p.x, p.y, at.level, p.level);
+        at = p;
+        if (p.level) continue; // rooftop steps are drawn later, on top of the roof
         const c = this.toScreen(p.x + 0.5, p.y + 0.5);
         ctx.fillStyle = spent <= sel.ap ? 'rgba(244,233,166,0.9)' : 'rgba(224,86,74,0.8)';
         ctx.beginPath();
         ctx.ellipse(c.x, c.y, 5, 2.5, 0, 0, Math.PI * 2);
         ctx.fill();
-        px = p.x;
-        py = p.y;
       }
     }
-    if (ui.hover && map.inBounds(ui.hover.x, ui.hover.y) && g.explored[map.idx(ui.hover.x, ui.hover.y)]) {
+    if (ui.hover && !ui.hover.level && map.inBounds(ui.hover.x, ui.hover.y) && g.explored[map.idx(ui.hover.x, ui.hover.y)]) {
       ctx.strokeStyle = ui.target ? 'rgba(224,86,74,0.9)' : 'rgba(255,255,255,0.7)';
       ctx.lineWidth = 1.5;
       this.diamond(ui.hover.x, ui.hover.y, 0.03);
       ctx.stroke();
     }
-    for (const [i, pile] of g.ground) {
-      if (!pile.length || !g.explored[i]) continue;
+    const tiles = map.w * map.h;
+    for (const [key, pile] of g.ground) {
+      const i = key % tiles;
+      if (!pile.length || key >= tiles || !g.explored[i]) continue;
       const c = this.toScreen((i % map.w) + 0.5, Math.floor(i / map.w) + 0.5);
       const f = g.visible[i] ? 1 : 0.5;
       ctx.fillStyle = shade('#6f6243', f);
@@ -547,10 +572,37 @@ export class Renderer {
     const near = new Set<number>();
     for (const u of g.units) {
       if (!u.alive || (u.side === 'enemy' && !g.seen.player.has(u.id))) continue;
-      unitAt.set(map.idx(u.x, u.y), u);
-      near.add(map.idx(u.x, u.y));
+      unitAt.set(map.idx(u.x, u.y) + u.level * tiles, u);
+      if (!u.level) near.add(map.idx(u.x, u.y));
     }
-    if (ui.hover && map.inBounds(ui.hover.x, ui.hover.y)) near.add(map.idx(ui.hover.x, ui.hover.y));
+    if (ui.hover && !ui.hover.level && map.inBounds(ui.hover.x, ui.hover.y)) near.add(map.idx(ui.hover.x, ui.hover.y));
+    const openRoofs = g.openRoofs();
+    const roofStep = new Map<number, boolean>(); // rooftop tiles on the previewed path -> affordable?
+    if (ui.path && sel) {
+      let spent = 0;
+      let at: Step = { x: sel.x, y: sel.y, level: sel.level };
+      for (const p of ui.path.path) {
+        spent += stepCost(map, sel.stance, at.x, at.y, p.x, p.y, at.level, p.level);
+        at = p;
+        if (p.level) roofStep.set(map.idx(p.x, p.y), spent <= sel.ap);
+      }
+    }
+    const drawMover = (u: Unit) => {
+      let wx = u.x + 0.5;
+      let wy = u.y + 0.5;
+      let lift = u.level * ROOF_PX;
+      const mv = this.moves.get(u.id);
+      if (mv) {
+        const k = (now - mv.t0) / mv.dur;
+        if (k >= 1) this.moves.delete(u.id);
+        else {
+          wx = mv.from.x + (mv.to.x - mv.from.x) * k + 0.5;
+          wy = mv.from.y + (mv.to.y - mv.from.y) * k + 0.5;
+          lift = (mv.from.level + (mv.to.level - mv.from.level) * k) * ROOF_PX;
+        }
+      }
+      this.drawUnit(u, wx, wy, lift, u.id === ui.selectedId, u.side === 'player' && g.canControl(u) && !g.busy, now);
+    };
     const behind = (x: number, y: number) =>
       (x > 0 && y > 0 && near.has(map.idx(x - 1, y - 1))) || (x > 0 && near.has(map.idx(x - 1, y))) || (y > 0 && near.has(map.idx(x, y - 1)));
 
@@ -558,28 +610,61 @@ export class Renderer {
       for (let x = Math.max(0, s - map.h + 1); x <= Math.min(map.w - 1, s); x++) {
         const y = s - x;
         const i = map.idx(x, y);
-        if (!g.explored[i]) continue;
+        const b = map.roof[i];
+        const roofed = b > 0 && g.knownRoofs.has(b);
+        if (!g.explored[i] && !roofed) continue;
         const o = map.objs[i];
         const u = unitAt.get(i);
-        if (!o && !u) continue;
+        const up = unitAt.get(i + tiles);
+        if (!o && !u && !roofed) continue;
         const c = this.toScreen(x + 0.5, y + 0.5);
-        if (c.x < -TW || c.x > this.w + TW || c.y < -TH || c.y > this.h + TH * 4) continue;
-        if (o && o.kind !== 'bush') this.drawObj(o.kind, x, y, g.visible[i] ? 1 : 0.45, behind(x, y));
-        if (u) {
-          let wx = u.x + 0.5;
-          let wy = u.y + 0.5;
-          const m = this.moves.get(u.id);
-          if (m) {
-            const k = (now - m.t0) / m.dur;
-            if (k >= 1) this.moves.delete(u.id);
-            else {
-              wx = m.from.x + (m.to.x - m.from.x) * k + 0.5;
-              wy = m.from.y + (m.to.y - m.from.y) * k + 0.5;
-            }
+        if (c.x < -TW || c.x > this.w + TW || c.y < -TH || c.y > this.h + TH * 5) continue;
+        const f = g.visible[i] ? 1 : g.explored[i] ? 0.45 : 0.6;
+        const fade = behind(x, y);
+        if (o && o.kind !== 'bush' && g.explored[i]) this.drawObj(o.kind, x, y, f, fade);
+        if (u) drawMover(u);
+        if (o && o.kind === 'bush') this.drawObj('bush', x, y, f, false);
+        if (roofed) {
+          const solid = !!o && map.blocksMove(x, y);
+          const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => map.roofAt(x + dx, y + dy) !== b);
+          if (!solid && edge) {
+            // a doorway: open below, lintel above
+            if (fade) ctx.globalAlpha = 0.35;
+            this.block(x, y, ROOF_PX, '#b7aa90', f, 0, 36);
+            ctx.globalAlpha = 1;
+          } else if (!solid && (!openRoofs.has(b) || up)) {
+            // the roof itself, lifted off any building the squad is inside or has a target in
+            ctx.globalAlpha = fade ? 0.35 : openRoofs.has(b) ? 0.45 : 1;
+            ctx.fillStyle = shade('#857a68', g.explored[i] ? 1 : 0.9);
+            this.diamond(x, y, 0, ROOF_PX);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.globalAlpha = 1;
           }
-          this.drawUnit(u, wx, wy, u.id === ui.selectedId, u.side === 'player' && g.canControl(u) && !g.busy, now);
+          const pile = g.ground.get(i + tiles);
+          if (pile?.length) {
+            ctx.fillStyle = '#6f6243';
+            ctx.beginPath();
+            ctx.roundRect(c.x - 15, c.y - 3 - ROOF_PX, 11, 8, 2);
+            ctx.fill();
+          }
+          const step = roofStep.get(i);
+          if (step !== undefined) {
+            ctx.fillStyle = step ? 'rgba(244,233,166,0.95)' : 'rgba(224,86,74,0.85)';
+            ctx.beginPath();
+            ctx.ellipse(c.x, c.y - ROOF_PX, 5, 2.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (ui.hover?.level && ui.hover.x === x && ui.hover.y === y) {
+            ctx.strokeStyle = ui.target ? 'rgba(224,86,74,0.9)' : 'rgba(255,255,255,0.8)';
+            ctx.lineWidth = 1.5;
+            this.diamond(x, y, 0.03, ROOF_PX);
+            ctx.stroke();
+          }
+          if (up) drawMover(up);
         }
-        if (o && o.kind === 'bush') this.drawObj('bush', x, y, g.visible[i] ? 1 : 0.45, false);
       }
     }
 
@@ -591,8 +676,8 @@ export class Renderer {
       ctx.strokeStyle = ui.calc.blocked ? 'rgba(160,160,160,0.7)' : ui.calc.chance >= 60 ? 'rgba(126,211,107,0.85)' : ui.calc.chance >= 30 ? 'rgba(230,193,74,0.85)' : 'rgba(224,86,74,0.85)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(a.x, a.y - 18);
-      ctx.lineTo(b.x, b.y - 14);
+      ctx.moveTo(a.x, a.y - 18 - sel.level * ROOF_PX);
+      ctx.lineTo(b.x, b.y - 14 - ui.target.level * ROOF_PX);
       ctx.stroke();
       ctx.setLineDash([]);
     }

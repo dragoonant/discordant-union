@@ -2,7 +2,7 @@ import type { Game } from './game';
 import { lineTiles, rayBlocked } from './los';
 import { FULL, GameMap, HALF } from './map';
 import { has, moraleMod } from './traits';
-import { BodyPart, EYE, Unit } from './types';
+import { BodyPart, eyeOf, Unit } from './types';
 
 export interface ShotOpts {
   /** Extra AP spent steadying the shot, 0-4. */
@@ -28,7 +28,7 @@ export function shotCost(u: Unit, o: ShotOpts): number {
 }
 
 export function lineOfFire(map: GameMap, s: Unit, t: Unit): boolean {
-  return !rayBlocked(map, s.x, s.y, EYE[s.stance], t.x, t.y, EYE[t.stance]);
+  return !rayBlocked(map, s.x, s.y, eyeOf(s), t.x, t.y, eyeOf(t));
 }
 
 /** What stands between a shooter and a target, ignoring cover the shooter is leaning on. */
@@ -76,8 +76,11 @@ export function hitChance(g: Game, s: Unit, t: Unit, o: ShotOpts, burstIndex = 0
   if (t.stance === 'crouch') add('Target crouched', -8);
   if (t.stance === 'prone') add('Target prone', dist <= 3 ? -5 : -18);
   const c = coverBetween(g.map, s.x, s.y, t.x, t.y);
-  if (c.cover) add('Target behind cover', t.stance === 'stand' ? -25 : -35);
-  add('Obstructed shot', -10 * Math.min(c.obstruction, 2));
+  if (s.level > t.level) add('High ground', 8);
+  if (s.level < t.level) add('Target above', -12);
+  // things on the ground are no cover from, or against, someone on a roof
+  if (c.cover && s.level === t.level && !s.level) add('Target behind cover', t.stance === 'stand' ? -25 : -35);
+  if (s.level === t.level && !s.level) add('Obstructed shot', -10 * Math.min(c.obstruction, 2));
   add('Foliage', -6 * Math.min(c.foliage, 3));
   if (o.part === 'head') add('Head shot', -25);
   if (o.part === 'legs') add('Leg shot', -10);

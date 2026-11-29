@@ -396,6 +396,7 @@ export class Campaign {
       }
       u.bleed = 0;
       u.stance = 'stand';
+      u.level = 0;
       this.squad.push(u);
     }
 
@@ -453,7 +454,10 @@ export class Campaign {
     const r = new RNG(1);
     Object.assign(r, data.rng);
     c.rng = r;
-    for (const u of c.squad) u.weapon = ITEMS[u.weapon.id].weapon!;
+    for (const u of c.squad) {
+      u.weapon = ITEMS[u.weapon.id].weapon!;
+      u.level = 0;
+    }
     return c;
   }
 }

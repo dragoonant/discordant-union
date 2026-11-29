@@ -99,14 +99,15 @@ async function moveToward(g: Game, u: Unit, to: Point, budget: number): Promise<
     if (!best) return false;
     target = best;
   }
-  const found = findPath(g, u, target.x, target.y);
+  if (u.level) return false; // nobody chases anything from a rooftop
+  const found = findPath(g, u, target.x, target.y, false, 0, false);
   if (!found) return false;
-  const steps: Point[] = [];
+  const steps: (Point & { level: number })[] = [];
   let spent = 0;
   let px = u.x;
   let py = u.y;
   for (const p of found.path) {
-    spent += stepCost(g.map, u.stance, px, py, p.x, p.y);
+    spent += stepCost(g.map, u.stance, px, py, p.x, p.y, p.level, p.level);
     if (spent > budget) break;
     steps.push(p);
     px = p.x;
@@ -121,13 +122,14 @@ async function moveToward(g: Game, u: Unit, to: Point, budget: number): Promise<
 /** Looks for a reachable tile with a decent shot at the target, preferring cover; otherwise just closes in. */
 async function advance(g: Game, u: Unit, target: Unit, budget: number): Promise<boolean> {
   if (budget < 2) return false;
-  const reach = computeReach(g, u, budget);
+  const reach = computeReach(g, u, budget, false, false);
   const ox = u.x;
   const oy = u.y;
   let best = -1;
   let bestScore = -Infinity;
-  for (let i = 0; i < reach.cost.length; i++) {
-    const c = reach.cost[i];
+  const base = u.level * reach.n; // stays on its own level
+  for (let i = 0; i < reach.n; i++) {
+    const c = reach.cost[base + i];
     if (c === UNREACHABLE || c === 0) continue;
     u.x = i % g.map.w;
     u.y = Math.floor(i / g.map.w);
@@ -142,7 +144,7 @@ async function advance(g: Game, u: Unit, target: Unit, budget: number): Promise<
   u.x = ox;
   u.y = oy;
   if (best >= 0) {
-    const path = pathFromReach(g.map, reach, best % g.map.w, Math.floor(best / g.map.w));
+    const path = pathFromReach(g.map, reach, best % g.map.w, Math.floor(best / g.map.w), u.level);
     if (path && path.length) {
       const before = u.ap;
       await g.doMove(u, path);
