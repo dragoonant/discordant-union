@@ -20,6 +20,7 @@ export interface BattleSetup {
   entry: Edge;
   /** True when the enemy is the one attacking and the squad holds the middle. */
   defend: boolean;
+  night?: boolean;
 }
 
 const W = 36;
@@ -285,28 +286,38 @@ export function generateBattle(b: BattleSetup): Scenario {
       for (let turn = 0; turn < 8 && mercs.some((p) => canSee(m, e, p)); turn++) e.facing = (e.facing + 3) % 8;
     }
   }
-  return { name: b.name, map: m, units };
+  return { name: b.name, night: b.night, map: m, units };
 }
 
 const st = (agility: number, dexterity: number, marksmanship: number, level: number) => ({ agility, dexterity, marksmanship, medical: 0, level });
 const RED = '#b8443c';
 const DARK = '#8f2f5a';
 
+export const BOSS = 'General Orsk';
+
 /** Who is in a garrison or column of a given size. Higher tiers are better armed and better shots. */
-export function enemyForce(n: number, tier: number, seed: number): UnitSpec[] {
+export function enemyForce(n: number, tier: number, seed: number, boss = false): UnitSpec[] {
   const rng = new RNG(seed);
   const guard = (): UnitSpec => ({ name: 'Guard', kind: 'Guard', side: 'enemy', color: RED, hp: 40, stats: st(58, 50, 40, 1), weapon: 'pistol', pack: [['a9mm', 18]] });
   const regular = (): UnitSpec => ({ name: 'Regular', kind: 'Regular', side: 'enemy', color: RED, hp: 50, stats: st(62, 55, 48, 2), weapon: rng.next() < 0.25 ? 'shotgun' : 'smg', pack: [['a9mm', 45], ['a12g', 8]] });
   const marksman = (): UnitSpec => ({ name: 'Marksman', kind: 'Marksman', side: 'enemy', color: DARK, hp: 45, stats: st(60, 60, 60, 2), weapon: 'rifle', pack: [['a762', 12]] });
   const sergeant = (): UnitSpec => ({ name: 'Sergeant', kind: 'Sergeant', side: 'enemy', color: DARK, hp: 60, stats: st(66, 62, 58, 3), weapon: 'carbine', pack: [['a556', 40], ['grenade', 1], ['medkit', 4]], vest: 'flak', helmet: 'helmet' });
   const elite = (): UnitSpec => ({ name: 'Elite', kind: 'Elite', side: 'enemy', color: '#5d3a8f', hp: 65, stats: st(70, 68, 66, 3), weapon: 'carbine', pack: [['a556', 60], ['medkit', 2]], vest: 'plate', helmet: 'helmet' });
+  const grenadier = (): UnitSpec => ({ name: 'Grenadier', kind: 'Grenadier', side: 'enemy', color: '#a8632c', hp: 55, stats: st(60, 64, 46, 2), weapon: 'smg', pack: [['a9mm', 45], ['grenade', 3]], traits: ['grenadier'] });
+  const gunner = (): UnitSpec => ({ name: 'Gunner', kind: 'Gunner', side: 'enemy', color: '#5d3a8f', hp: 70, stats: st(54, 58, 60, 3), weapon: 'lmg', pack: [['a556', 100]], vest: 'flak', helmet: 'helmet', traits: ['autoweapons'] });
   const out: UnitSpec[] = [];
+  if (boss) {
+    // the man himself, with the best rifle in the valley
+    out.push({ name: BOSS, kind: 'General', side: 'enemy', color: '#c9a227', hp: 120, stats: st(64, 72, 80, 6), weapon: 'brifle', pack: [['a762', 60], ['medkit', 4], ['nvg', 1], ['grenade', 1]], vest: 'plate', helmet: 'helmet', traits: ['tough', 'steady'] });
+  }
   for (let i = 0; i < n; i++) {
     const r = rng.next();
     if (i === 0 && n >= 5 && tier >= 2) out.push(sergeant());
     else if (i === 1 && n >= 4 && tier >= 2) out.push(marksman());
-    else if (tier >= 3) out.push(r < 0.4 ? elite() : r < 0.85 ? regular() : marksman());
-    else if (tier === 2) out.push(r < 0.55 ? regular() : guard());
+    else if (i === 2 && n >= 6 && tier >= 2) out.push(grenadier());
+    else if (i === 3 && n >= 7 && tier >= 3) out.push(gunner());
+    else if (tier >= 3) out.push(r < 0.4 ? { ...elite(), pack: [...elite().pack!, ...(r < 0.15 ? [['nvg', 1] as [string, number]] : [])] } : r < 0.8 ? regular() : r < 0.9 ? grenadier() : marksman());
+    else if (tier === 2) out.push(r < 0.5 ? regular() : r < 0.6 ? grenadier() : guard());
     else out.push(r < 0.25 ? regular() : guard());
   }
   return out;

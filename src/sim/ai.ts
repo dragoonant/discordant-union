@@ -1,5 +1,7 @@
 import { coverBetween, hitChance, MAX_AIM, ShotOpts } from './combat';
-import type { Game } from './game';
+import { GRENADE_AP, grenadeRange, type Game } from './game';
+import { grenades } from './items';
+import { randInt } from './rng';
 import { computeReach, findPath, pathFromReach, stepCost, UNREACHABLE } from './path';
 import { facingTo, Point, Unit } from './types';
 
@@ -20,6 +22,7 @@ async function step(g: Game, u: Unit, isInterrupt: boolean): Promise<boolean> {
   const known = [...g.seen.enemy].map((id) => g.unit(id)).filter((t) => t.alive);
 
   if (known.length) {
+    if (await lob(g, u, known)) return true;
     const targets = known.filter((t) => g.lineOfFire(u, t));
     if (targets.length) {
       if (u.ammo === 0) return g.doReload(u);
@@ -80,6 +83,20 @@ async function step(g: Game, u: Unit, isInterrupt: boolean): Promise<boolean> {
     const wp = ai.route[ai.routeIdx];
     if (dist(u, wp) <= 1.5) ai.routeIdx = (ai.routeIdx + 1) % ai.route.length;
     await moveToward(g, u, ai.route[ai.routeIdx], Math.min(u.ap, 8));
+  }
+  return false;
+}
+
+/** Throws a grenade when it is clearly worth one: mercs bunched together, or one dug in behind cover. */
+async function lob(g: Game, u: Unit, known: Unit[]): Promise<boolean> {
+  if (u.level || grenades(u) <= 0 || u.ap < GRENADE_AP || randInt(g.rng, 2) === 0) return false;
+  for (const t of known) {
+    const d = dist(u, t);
+    if (t.level || d < 4 || d > grenadeRange(u)) continue;
+    const bunched = known.filter((o) => !o.level && dist(o, t) <= 2).length >= 2;
+    const dugIn = coverBetween(g.map, u.x, u.y, t.x, t.y).cover && t.stance !== 'stand';
+    const ownMen = g.alive('enemy').some((e) => dist(e, t) <= 3);
+    if ((bunched || dugIn) && !ownMen) return g.doGrenade(u, t.x, t.y);
   }
   return false;
 }

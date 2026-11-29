@@ -87,6 +87,7 @@ export function hitChance(g: Game, s: Unit, t: Unit, o: ShotOpts, burstIndex = 0
   if (!has(s, 'steady')) add('Wounded', -20 * (1 - s.hp / s.maxHp));
   if (o.burst && w.burst) add('Burst recoil', (-5 - 8 * burstIndex) * (has(s, 'autoweapons') ? 0.5 : 1));
   add('Morale', moraleMod(s).hit);
+  if (g.night && dist > 6 && g.sightOf(s) < 12) add('Darkness', -10);
   if (has(s, 'loner') && g.units.some((m) => m.alive && m !== s && m.side === s.side && Math.max(Math.abs(m.x - s.x), Math.abs(m.y - s.y)) <= 1)) add('Loner, crowded', -5);
 
   const blocked = !lineOfFire(g.map, s, t);

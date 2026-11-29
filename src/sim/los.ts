@@ -80,12 +80,12 @@ export function foliageBetween(map: GameMap, x0: number, y0: number, x1: number,
   return n;
 }
 
-export function canSee(map: GameMap, v: Unit, t: Unit): boolean {
+export function canSee(map: GameMap, v: Unit, t: Unit, sight = SIGHT): boolean {
   const dx = t.x - v.x;
   const dy = t.y - v.y;
   const dist = Math.hypot(dx, dy);
   if (dist <= 1.5 && v.level === t.level) return true; // you notice someone at arm's length whichever way you face
-  let range = SIGHT - (t.stance === 'prone' ? 3 : t.stance === 'crouch' ? 1 : 0);
+  let range = sight - (t.stance === 'prone' ? 3 : t.stance === 'crouch' ? 1 : 0);
   if (dist > range) return false;
   if (!inCone(v.facing, dx, dy)) return false;
   range -= 4 * foliageBetween(map, v.x, v.y, t.x, t.y);
@@ -94,8 +94,8 @@ export function canSee(map: GameMap, v: Unit, t: Unit): boolean {
 }
 
 /** Marks every tile the unit can currently see into `out`. */
-export function markVisibleTiles(map: GameMap, v: Unit, out: Uint8Array) {
-  const r = SIGHT;
+export function markVisibleTiles(map: GameMap, v: Unit, out: Uint8Array, sight = SIGHT) {
+  const r = sight;
   for (let y = Math.max(0, v.y - r); y <= Math.min(map.h - 1, v.y + r); y++) {
     for (let x = Math.max(0, v.x - r); x <= Math.min(map.w - 1, v.x + r); x++) {
       const i = map.idx(x, y);

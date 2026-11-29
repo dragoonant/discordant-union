@@ -1,14 +1,15 @@
 import { MERCS } from '../data/mercs';
 import type { Game, Scenario } from '../sim/game';
-import { addItem, ITEMS, spareRounds } from '../sim/items';
+import { addItem, ITEMS, sellValue, spareRounds } from '../sim/items';
 import { Rand, randInt, RNG } from '../sim/rng';
 import { makeUnit } from '../sim/scenario';
-import { Edge, enemyForce, generateBattle } from '../sim/sectorgen';
+import { BOSS, Edge, enemyForce, generateBattle } from '../sim/sectorgen';
 import { Unit } from '../sim/types';
+import { CLINIC_COST, Local, LOCALS, localsAt, SHOPS } from './locals';
 import { FORT, neighbours, route, sectorDef, START, WORLD } from './world';
 
 export const START_CASH = 15000;
-export const MAX_SQUAD = 4;
+export const MAX_SQUAD = 6;
 export const MILITIA_COST = 600;
 export const MILITIA_HOURS = 8;
 export const MILITIA_MAX = 12;
@@ -42,6 +43,7 @@ export interface PendingBattle {
   enemies: number;
   tier: number;
   entry: Edge;
+  night: boolean;
   /** The column involved, when it is not a garrison. */
   groupId?: number;
 }
@@ -52,8 +54,13 @@ export interface BattleReport {
   lines: string[];
 }
 
-const wage = (fee: number) => Math.round(fee * WAGE);
 const feeOf = (name: string) => MERCS.find((m) => m.name === name)!.fee;
+/** What a merc costs per day. */
+export const wageOf = (name: string) => {
+  const m = MERCS.find((x) => x.name === name)!;
+  return m.wage ?? Math.round(m.fee * WAGE);
+};
+export const isNight = (hour: number) => hour % 24 >= 20 || hour % 24 < 5;
 
 /** Which edge of the destination you arrive on when travelling between two neighbouring sectors. */
 function arrivalEdge(from: string, to: string): Edge {
@@ -79,6 +86,14 @@ export class Campaign {
   log: string[] = [];
   pending: PendingBattle | null = null;
   over: 'won' | 'lost' | null = null;
+  /** Locals the squad has spoken to, and whether their job is done. */
+  locals: Record<string, 'met' | 'done'> = {};
+  /** Extra daily income earned by doing people favours. */
+  bonus: Record<string, number> = {};
+  unlocked: string[] = [];
+  arsenals: string[] = [];
+  bossDead = false;
+  battles = 0;
   private nextGroup = 1;
   private healBank: Record<string, number> = {};
   private seed: number;
@@ -102,10 +117,10 @@ export class Campaign {
     return `Day ${this.day}, ${String(this.hour % 24).padStart(2, '0')}:00`;
   }
   income(): number {
-    return WORLD.reduce((n, s) => n + (this.sectors[s.id].owner === 'player' ? s.income : 0), 0);
+    return WORLD.reduce((n, s) => n + (this.sectors[s.id].owner === 'player' ? s.income + (this.bonus[s.id] ?? 0) : 0), 0);
   }
   wages(): number {
-    return this.squad.reduce((n, u) => n + wage(feeOf(u.name)), 0);
+    return this.squad.reduce((n, u) => n + wageOf(u.name), 0);
   }
   /** Can the squad's strength be read on the map? */
   known(id: string): boolean {
@@ -120,6 +135,7 @@ export class Campaign {
   hireProblem(id: string): string | null {
     const m = MERCS.find((x) => x.id === id)!;
     if (this.fallen.includes(m.name)) return 'Killed in action';
+    if (m.locked && !this.unlocked.includes(m.id)) return 'Not for hire';
     if (this.squad.some((u) => u.name === m.name)) return 'Already on the team';
     if (this.squad.length >= MAX_SQUAD) return `The squad is full (${MAX_SQUAD})`;
     if (this.cash < m.fee) return 'Not enough money';
@@ -132,6 +148,7 @@ export class Campaign {
     if (this.log.length > 60) this.log.shift();
   }
   private scout() {
+    this.meetLocals();
     for (const id of [this.squadAt, ...neighbours(this.squadAt)]) this.sectors[id].scouted = true;
     for (const s of WORLD) if (this.sectors[s.id].owner === 'player') for (const n of [s.id, ...neighbours(s.id)]) this.sectors[n].scouted = true;
   }
@@ -144,7 +161,7 @@ export class Campaign {
     if (!this.squad.length) this.squadAt = this.cameFrom = START; // a fresh team starts over at the Landing
     this.cash -= m.fee;
     this.squad.push(makeUnit(this.squad.length, m.spec));
-    this.note(`${m.name} signs on for $${m.fee.toLocaleString('en-US')}, then $${wage(m.fee)} a day.`);
+    this.note(`${m.name} signs on for $${m.fee.toLocaleString('en-US')}, then $${wageOf(m.name)} a day.`);
     this.scout();
     return true;
   }
@@ -174,10 +191,10 @@ export class Campaign {
     const s = this.sectors[to];
     const column = this.groups.find((g) => g.at === to);
     if (s.owner === 'enemy' && s.garrison > 0) {
-      this.pending = { sector: to, defend: false, enemies: s.garrison, tier: sectorDef(to).tier, entry: arrivalEdge(from, to) };
+      this.pending = { sector: to, defend: false, enemies: s.garrison, tier: sectorDef(to).tier, entry: arrivalEdge(from, to), night: isNight(this.hour) };
       this.note(`The squad reaches ${sectorDef(to).name}. ${s.garrison} hostiles hold it.`);
     } else if (column) {
-      this.pending = { sector: to, defend: false, enemies: column.size, tier: column.tier, entry: arrivalEdge(from, to), groupId: column.id };
+      this.pending = { sector: to, defend: false, enemies: column.size, tier: column.tier, entry: arrivalEdge(from, to), groupId: column.id, night: isNight(this.hour) };
       this.note(`The squad runs into an enemy column at ${sectorDef(to).name}.`);
     } else {
       if (s.owner === 'enemy') {
@@ -193,6 +210,125 @@ export class Campaign {
   wait(hours: number) {
     if (this.pending || this.over) return;
     this.advance(hours, 1);
+  }
+  /** Rests until the given hour of the day next comes round. */
+  waitUntil(hourOfDay: number) {
+    this.wait(((hourOfDay - (this.hour % 24) + 23) % 24) + 1);
+  }
+
+  // ---------- people ----------
+
+  /** Locals speak up once the squad holds their sector, or is standing in it unopposed. */
+  private meetLocals() {
+    for (const l of LOCALS) {
+      const s = this.sectors[l.sector];
+      const here = this.squad.length > 0 && this.squadAt === l.sector && s.owner !== 'enemy';
+      if (this.locals[l.id] || !(s.owner === 'player' || here)) continue;
+      this.locals[l.id] = l.job ? 'met' : 'done';
+      this.note(`${l.name}, ${l.role.toLowerCase()}, wants a word.`);
+    }
+    this.checkJobs();
+  }
+
+  /** Locals the player can talk to in a sector right now. */
+  localsIn(sector: string): Local[] {
+    return localsAt(sector).filter((l) => this.locals[l.id]);
+  }
+  openJobs(): Local[] {
+    return LOCALS.filter((l) => this.locals[l.id] === 'met');
+  }
+
+  private checkJobs() {
+    for (const l of this.openJobs()) if (l.job!.hold && this.sectors[l.job!.hold].owner === 'player') this.completeJob(l);
+  }
+
+  canPay(id: string): string | null {
+    const l = LOCALS.find((x) => x.id === id)!;
+    if (this.locals[id] !== 'met' || !l.job?.pay) return 'Nothing to pay for';
+    if (this.squadAt !== l.sector || !this.squad.length) return `The squad has to be at ${sectorDef(l.sector).name}`;
+    if (this.cash < l.job.pay) return 'Not enough money';
+    return null;
+  }
+  payLocal(id: string): boolean {
+    if (this.pending || this.over || this.canPay(id)) return false;
+    const l = LOCALS.find((x) => x.id === id)!;
+    this.cash -= l.job!.pay!;
+    this.completeJob(l);
+    return true;
+  }
+
+  private completeJob(l: Local) {
+    const r = l.job!.reward;
+    this.locals[l.id] = 'done';
+    if (r.cash) this.cash += r.cash;
+    if (r.income) this.bonus[r.income.sector] = (this.bonus[r.income.sector] ?? 0) + r.income.amount;
+    if (r.recruit) this.unlocked.push(r.recruit);
+    if (r.arsenal) this.arsenals.push(r.arsenal);
+    if (r.weakenFort && this.sectors[FORT].owner === 'enemy') this.sectors[FORT].garrison = Math.max(4, this.sectors[FORT].garrison - r.weakenFort);
+    this.note(`${l.job!.title}: done. ${l.job!.rewardText}.`);
+  }
+
+  canClinic(): string | null {
+    if (this.squadAt !== 'A2' || this.sectors.A2.owner !== 'player') return 'The clinic is in Sant Aldo, once you hold it';
+    if (!this.squad.some((u) => u.hp < u.maxHp)) return 'Nobody is hurt';
+    if (this.cash < CLINIC_COST) return 'Not enough money';
+    return null;
+  }
+  /** A day in the sisters' care puts everyone back on their feet. */
+  clinic(): boolean {
+    if (this.pending || this.over || this.canClinic()) return false;
+    this.cash -= CLINIC_COST;
+    this.advance(12, 1);
+    for (const u of this.squad) {
+      u.hp = u.maxHp;
+      u.legWounds = 0;
+    }
+    this.note('Twelve hours with Sister Amara. Everyone is patched up.');
+    return true;
+  }
+
+  // ---------- shops ----------
+
+  /** What can be bought where the squad is standing, if anything. */
+  shop(): { keeper: string; stock: string[] } | null {
+    const s = SHOPS[this.squadAt];
+    if (!s || this.sectors[this.squadAt].owner !== 'player' || !this.squad.length) return null;
+    return { keeper: s.keeper, stock: [...s.stock, ...(this.arsenals.includes(this.squadAt) ? (s.arsenal ?? []) : [])] };
+  }
+  buy(mercName: string, itemId: string): boolean {
+    const u = this.squad.find((x) => x.name === mercName);
+    const d = ITEMS[itemId];
+    if (this.pending || !u || !d || !this.shop()?.stock.includes(itemId)) return false;
+    const cost = d.price * d.lot;
+    const qty = d.kind === 'weapon' ? d.weapon!.magSize : d.kind === 'vest' || d.kind === 'helmet' ? 100 : d.lot;
+    if (this.cash < cost || !addItem(u.pack, { id: itemId, qty })) return false;
+    this.cash -= cost;
+    return true;
+  }
+  /** Between battles there is time to change weapons or armour properly. */
+  equip(mercName: string, index: number): boolean {
+    const u = this.squad.find((x) => x.name === mercName);
+    const it = u?.pack[index];
+    if (this.pending || !u || !it) return false;
+    const d = ITEMS[it.id];
+    if (d.kind === 'weapon') {
+      u.pack[index] = { id: u.weapon.id, qty: u.ammo };
+      u.weapon = d.weapon!;
+      u.ammo = it.qty;
+    } else if (d.kind === 'vest' || d.kind === 'helmet') {
+      const old = u[d.kind];
+      if (old) u.pack[index] = old;
+      else u.pack.splice(index, 1);
+      u[d.kind] = it;
+    } else return false;
+    return true;
+  }
+  sell(mercName: string, index: number): boolean {
+    const u = this.squad.find((x) => x.name === mercName);
+    if (this.pending || !u || !u.pack[index] || !this.shop()) return false;
+    this.cash += sellValue(u.pack[index]);
+    u.pack.splice(index, 1);
+    return true;
   }
 
   canTrain(): string | null {
@@ -272,7 +408,7 @@ export class Campaign {
       // whoever costs the most walks first
       const u = [...this.squad].sort((a, b) => feeOf(b.name) - feeOf(a.name))[0];
       this.squad.splice(this.squad.indexOf(u), 1);
-      this.cash += wage(feeOf(u.name));
+      this.cash += wageOf(u.name);
       this.note(`${u.name} has not been paid and walks out.`);
     }
     this.cash = Math.max(0, this.cash);
@@ -312,7 +448,7 @@ export class Campaign {
           this.note(`Militia at ${d.name} stop ${stopped} of the attackers and lose ${lost} doing it.`);
         }
         g.size = size;
-        this.pending = { sector: next, defend: true, enemies: size, tier: g.tier, entry: arrivalEdge(from, next), groupId: g.id };
+        this.pending = { sector: next, defend: true, enemies: size, tier: g.tier, entry: arrivalEdge(from, next), groupId: g.id, night: isNight(this.hour) };
         this.note(`${size} hostiles attack the squad at ${d.name}!`);
         return;
       }
@@ -361,9 +497,10 @@ export class Campaign {
       kind: d.kind,
       seed: salt,
       squad: this.squad.map((u) => structuredClone(u)),
-      enemies: enemyForce(p.enemies, p.tier, salt + this.hour),
+      enemies: enemyForce(p.enemies, p.tier, salt + this.hour, p.sector === FORT && !p.groupId && !this.bossDead),
       entry: p.entry,
       defend: p.defend,
+      night: p.night,
     });
   }
 
@@ -374,7 +511,9 @@ export class Campaign {
     const s = this.sectors[p.sector];
     const d = sectorDef(p.sector);
     const lines: string[] = [];
-    const left = g.alive('enemy').length;
+    if (g.units.some((u) => u.name === BOSS && !u.alive)) this.bossDead = true;
+    this.battles++;
+    const left = g.alive('enemy').filter((u) => u.name !== BOSS).length;
     const outcome: BattleReport['outcome'] = g.winner === 'player' ? 'won' : g.winner === 'enemy' ? 'lost' : 'retreat';
     const group = this.groups.find((x) => x.id === p.groupId);
 
@@ -429,13 +568,14 @@ export class Campaign {
     this.advance(2, 0);
     for (const l of lines) this.note(l);
     this.scout();
+    this.checkJobs();
     this.checkLost();
     return { outcome, sector: p.sector, lines };
   }
 
   private checkLost() {
     if (this.over || this.squad.length) return;
-    const cheapest = Math.min(...MERCS.filter((m) => !this.fallen.includes(m.name)).map((m) => m.fee), Infinity);
+    const cheapest = Math.min(...MERCS.filter((m) => !this.fallen.includes(m.name) && (!m.locked || this.unlocked.includes(m.id))).map((m) => m.fee), Infinity);
     if (this.cash < cheapest) {
       this.over = 'lost';
       this.note('No mercs, and no money to hire any. The contract is over.');

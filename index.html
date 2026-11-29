@@ -46,7 +46,7 @@
             </ul>
             <ul>
               <li><b>I</b> inventory: swap weapons, take gear from the dead</li>
-              <li><b>1–4</b> or <b>Tab</b> pick a merc</li>
+              <li><b>1–6</b> or <b>Tab</b> pick a merc</li>
               <li><b>Enter</b> end turn · <b>Esc</b> cancel</li>
               <li><b>Arrows</b> or <b>right-drag</b> move the camera</li>
               <li>You only see what your mercs are facing</li>
@@ -59,6 +59,24 @@
 
       <div id="strat" class="screen hidden"></div>
 
+      <div id="shop" class="overlay hidden">
+        <div class="card wide">
+          <div class="roster-head">
+            <div><h1 id="shop-name"></h1><p>Bought goods go into the pack of whoever is selected. Merchants pay 40% for anything you bring them.</p></div>
+            <div class="hire"><div id="shop-cash"></div><button id="shop-done">Done</button></div>
+          </div>
+          <div id="shop-body"></div>
+        </div>
+      </div>
+
+      <div id="story" class="overlay hidden">
+        <div class="card story">
+          <h1 id="story-title"></h1>
+          <div id="story-text"></div>
+          <button id="story-done">Continue</button>
+        </div>
+      </div>
+
       <div id="roster" class="overlay hidden">
         <div class="card wide">
           <div class="roster-head">
@@ -66,7 +84,7 @@
               <h1>Mercenaries for hire</h1>
               <p>
                 The signing fee is paid up front, then a wage every midnight for as long as they stay.
-                Up to four at a time. The dead do not come back.
+                Up to six at a time. The dead do not come back.
               </p>
             </div>
             <div class="hire">

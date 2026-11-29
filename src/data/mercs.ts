@@ -13,6 +13,12 @@ export interface MercDef {
   age: number;
   from: string;
   fee: number;
+  /** Daily wage, when it is not the usual share of the fee. */
+  wage?: number;
+  /** Cannot be hired until someone in the valley sends them your way. */
+  locked?: boolean;
+  /** What became of them, if they live to see the end. */
+  epilogue: string;
   color: string;
   bio: string;
   look: { skin: string; hair: string; style: 'short' | 'long' | 'bald' | 'cap' | 'bun' | 'grey'; beard?: boolean; scar?: boolean };
@@ -32,12 +38,11 @@ const merc = (
   weapon, pack, ...rest,
 });
 
-export const BUDGET = 10500;
-export const SQUAD_SIZE = 4;
 
 export const MERCS: MercDef[] = [
   {
     id: 'vega', name: 'Vega', fullName: 'Marisol Vega', role: 'Marksman', age: 34, from: 'Valparaíso', fee: 3200, color: '#4f8fe6',
+    epilogue: "Vega took her pay in full and a rifle from the fort's armoury. She was seen once more, at a shooting range in Valparaíso, alone at the far end of the line.",
     bio: 'Former competition shooter who found out that targets which shoot back pay better. Precise, unhurried, and happiest when the rest of the squad is somewhere else.',
     look: { skin: '#c99672', hair: '#2a1d16', style: 'bun' },
     spec: merc('Vega', 'Marksman', '#4f8fe6', 70, [78, 80, 90, 20, 4], 'rifle', [['a762', 20], ['medkit', 2]], { vest: 'flak', traits: ['deadeye', 'loner'], likes: ['Okafor'], dislikes: ['Rook'] }),
@@ -61,6 +66,7 @@ export const MERCS: MercDef[] = [
   },
   {
     id: 'brick', name: 'Brick', fullName: 'Tobias Hallan', role: 'Breacher', age: 41, from: 'Tromsø', fee: 2400, color: '#e0913f',
+    epilogue: "Brick stayed in Sant Aldo for the party and then for three more weeks. The town still has the door he took off the fort's main gate. It is a table now.",
     bio: 'Ex-dockworker, ex-bouncer, ex-husband. Goes through doors first and considers that a personality. Surprisingly good company.',
     look: { skin: '#e3b796', hair: '#b5722c', style: 'short', beard: true },
     spec: merc('Brick', 'Breacher', '#e0913f', 95, [60, 60, 70, 10, 3], 'shotgun', [['a12g', 18], ['grenade', 2], ['medkit', 2]], { vest: 'plate', helmet: 'helmet', traits: ['tough'], likes: ['Wren', 'Rook'], dislikes: ['Sable'] }),
@@ -84,6 +90,7 @@ export const MERCS: MercDef[] = [
   },
   {
     id: 'okafor', name: 'Okafor', fullName: 'Dr. Chidi Okafor', role: 'Medic', age: 38, from: 'Enugu', fee: 2600, color: '#46b98f',
+    epilogue: "Dr. Okafor reopened the clinic in Marrow and ran it for a year before a hospital somewhere finally forgave him. He writes to the valley every Christmas.",
     bio: 'Trauma surgeon who left a hospital post for reasons he describes as administrative. Shoots well enough, patches better, and feels every casualty personally.',
     look: { skin: '#6b4630', hair: '#16110e', style: 'short' },
     spec: merc('Okafor', 'Medic', '#46b98f', 75, [70, 85, 68, 88, 3], 'carbine', [['a556', 60], ['medkit', 10], ['grenade', 1]], { vest: 'flak', traits: ['surgeon', 'softhearted'], likes: ['Vega', 'Mags'], dislikes: ['Rook'] }),
@@ -107,6 +114,7 @@ export const MERCS: MercDef[] = [
   },
   {
     id: 'wren', name: 'Wren', fullName: 'Tamsin Ashby', role: 'Scout', age: 26, from: 'Cardiff', fee: 2200, color: '#c078e0',
+    epilogue: "Wren left before the speeches. A postcard arrived from somewhere with palm trees: no message, just a drawing of a small bird.",
     bio: 'Courier, climber, occasional burglar. Sees trouble before anyone else and is usually already leaving. Does not take a punch well.',
     look: { skin: '#f0cdb4', hair: '#7a2f8a', style: 'long' },
     spec: merc('Wren', 'Scout', '#c078e0', 65, [92, 78, 74, 30, 3], 'smg', [['a9mm', 90], ['grenade', 1], ['medkit', 2]], { vest: 'flak', traits: ['alert', 'glassjaw'], likes: ['Brick', 'Mags'], dislikes: [] }),
@@ -130,6 +138,7 @@ export const MERCS: MercDef[] = [
   },
   {
     id: 'sable', name: 'Sable', fullName: 'Ilya Sabelnikov', role: 'Officer', age: 45, from: 'Riga', fee: 3600, color: '#d94f6a',
+    epilogue: "Sable submitted an itemised report on everything the campaign did wrong, then accepted a command with the valley's new defence force. Nobody argues with him twice.",
     bio: 'Twenty years as somebody\'s officer, in three armies, none of which will confirm it. The best all-round soldier on the books and the first to tell you so.',
     look: { skin: '#e6c3a6', hair: '#3b3f47', style: 'cap', scar: true },
     spec: merc('Sable', 'Officer', '#d94f6a', 80, [74, 76, 82, 25, 5], 'carbine', [['a556', 60], ['grenade', 1], ['medkit', 2]], { vest: 'plate', helmet: 'helmet', traits: ['autoweapons', 'arrogant'], likes: [], dislikes: ['Brick', 'Pike'] }),
@@ -153,6 +162,7 @@ export const MERCS: MercDef[] = [
   },
   {
     id: 'rook', name: 'Rook', fullName: 'Desmond Achterberg', role: 'Grenadier', age: 29, from: 'Durban', fee: 2000, color: '#e6c14a',
+    epilogue: "Rook asked for the contract to demolish what was left of the fort, and got it. He says it is the best job he ever had.",
     bio: 'Quarry blaster who discovered there is a market for people who enjoy that sort of thing. Either the life of the party or the reason it ended.',
     look: { skin: '#a8714e', hair: '#1a1410', style: 'bald', beard: true },
     spec: merc('Rook', 'Grenadier', '#e6c14a', 80, [66, 72, 66, 15, 2], 'smg', [['a9mm', 60], ['grenade', 4], ['medkit', 2]], { vest: 'flak', traits: ['grenadier', 'hothead'], likes: ['Brick'], dislikes: ['Okafor', 'Vega'] }),
@@ -176,6 +186,7 @@ export const MERCS: MercDef[] = [
   },
   {
     id: 'mags', name: 'Mags', fullName: 'Magdalena Ferreira', role: 'Rifleman', age: 36, from: 'Porto', fee: 1900, color: '#6fc7d9',
+    epilogue: "Mags bought a fishing boat with her pay and keeps it at Low Ferry. She says it is quieter work, and almost means it.",
     bio: 'Ten years a coast guard gunner, two as a fishing boat mechanic, and nothing has surprised her since. Not fast, not flashy, never rattled.',
     look: { skin: '#d4a583', hair: '#4a3324', style: 'short' },
     spec: merc('Mags', 'Rifleman', '#6fc7d9', 85, [64, 66, 72, 35, 3], 'carbine', [['a556', 90], ['medkit', 3]], { vest: 'flak', helmet: 'helmet', traits: ['steady'], likes: ['Wren', 'Okafor', 'Pike'], dislikes: [] }),
@@ -199,6 +210,7 @@ export const MERCS: MercDef[] = [
   },
   {
     id: 'pike', name: 'Pike', fullName: 'Eamon Pike', role: 'Old Soldier', age: 61, from: 'Cork', fee: 900, color: '#a9b0a0',
+    epilogue: "Pike collected the pension at last. He drinks to absent friends in a bar in Cork, and for once the list did not get longer.",
     bio: 'Has fought in more places than he can spell and outlived everyone who taught him. The hands shake now and the knees are worse. The nerve is exactly where he left it.',
     look: { skin: '#e8c2a8', hair: '#c9cdd0', style: 'grey', beard: true },
     spec: merc('Pike', 'Old Soldier', '#a9b0a0', 60, [50, 62, 76, 40, 5], 'pistol', [['a9mm', 48], ['medkit', 3]], { traits: ['oldhand', 'shaky'], likes: ['Mags'], dislikes: ['Sable'] }),
@@ -218,6 +230,30 @@ export const MERCS: MercDef[] = [
       thanks: ["You're a saint."],
       loot: ['A soldier never passes up kit.'],
       shaken: ["It's a bad one, this. Still here, though."],
+    },
+  },
+  {
+    id: 'nela', name: 'Nela', fullName: 'Nela Haas', role: 'Hunter', age: 23, from: 'Low Ferry', fee: 0, wage: 150, locked: true, color: '#8fbf4d',
+    epilogue: "Nela Haas went home to Low Ferry and the river. When the council formed a militia of its own, she was the first name on the list and the last one anybody wanted to cross.",
+    bio: "The ferryman's daughter. Grew up shooting duck on the river at dusk, and spent a month in Orsk's depot learning to hate him. Asks for little and misses less.",
+    look: { skin: '#e0b592', hair: '#5a3a1e', style: 'long' },
+    spec: merc('Nela', 'Hunter', '#8fbf4d', 70, [80, 70, 80, 30, 2], 'rifle', [['a762', 25], ['medkit', 2]], { traits: ['nightowl'], likes: ['Pike', 'Okafor'], dislikes: ['Sable'] }),
+    lines: {
+      deploy: ['This is my valley. Follow me.'],
+      spot: ['There. By the light.', "One of Orsk's. I see him."],
+      kill: ['For the depot.', 'That one I knew.'],
+      hurt: ['Hit! It is not deep.', 'I have had worse from brambles.'],
+      interrupt: ['I heard you breathing.', 'Too loud.'],
+      miss: ['He moved. They do that.'],
+      empty: ['Empty. Wait.'],
+      friendDown: ['{n}... no. Not for my valley. Not {n}.'],
+      rivalDown: ['{n} is dead. He was still one of ours.'],
+      allyDown: ['{n} has fallen. I will remember the name.'],
+      friendKill: ['Good, {n}. My father would buy you a drink.'],
+      aid: ['My mother taught me this. Hold still.'],
+      thanks: ['Thank you. Truly.'],
+      loot: ['We can use this.'],
+      shaken: ['We are losing. I will not leave. But we are losing.'],
     },
   },
 ];

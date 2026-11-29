@@ -1,4 +1,5 @@
-import { BattleReport, Campaign, MAX_SQUAD, MILITIA_COST, MILITIA_HOURS, RESUPPLY_COST, TRAVEL_HOURS, WAGE } from '../campaign/campaign';
+import { BattleReport, Campaign, isNight, MAX_SQUAD, MILITIA_COST, MILITIA_HOURS, RESUPPLY_COST, TRAVEL_HOURS, wageOf } from '../campaign/campaign';
+import { CLINIC_COST } from '../campaign/locals';
 import { neighbours, sectorDef, WORLD } from '../campaign/world';
 import { mercByName, MERCS } from '../data/mercs';
 import type { SectorKind } from '../sim/sectorgen';
@@ -38,7 +39,7 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
     const s = c.sectors[d.id];
     const col = groups.filter((g) => g.at === d.id);
     const status =
-      s.owner === 'player' ? (d.income ? `${money(d.income)}/day` : 'Held') + (s.militia ? ` · ${s.militia} militia` : '')
+      s.owner === 'player' ? (d.income ? `${money(d.income + (c.bonus[d.id] ?? 0))}/day` : 'Held') + (s.militia ? ` · ${s.militia} militia` : '')
       : s.owner === 'enemy' ? (c.known(d.id) ? `${s.garrison} hostiles` : 'Strength unknown') + (d.income ? ` · ${money(d.income)}/day` : '')
       : 'Unclaimed';
     return `<button class="sec ${s.owner} ${d.id === v.selected ? 'sel' : ''} ${near.includes(d.id) ? 'near' : ''}" data-sector="${d.id}" style="grid-column:${d.x + 1};grid-row:${d.y + 1}">
@@ -46,6 +47,7 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
       <svg viewBox="0 0 28 28" class="glyph" aria-hidden="true">${GLYPH[d.kind]}</svg>
       <span class="sname">${esc(d.name)}</span>
       <span class="sstat">${status}</span>
+      ${c.localsIn(d.id).some((l) => c.locals[l.id] === 'met') ? '<span class="job" title="Someone here has a job for you">!</span>' : ''}
       <span class="marks">${d.id === here && c.squad.length ? c.squad.map((u) => `<i class="dot" style="background:${u.color}" title="${esc(u.name)}"></i>`).join('') : ''}${col.map((g) => `<i class="col" title="Enemy column, ${g.size} strong">▲${g.size}</i>`).join('')}</span>
     </button>`;
   }).join('');
@@ -60,10 +62,10 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
 
   let alert = '';
   if (c.over) {
-    alert = `<div class="alert ${c.over}"><b>${c.over === 'won' ? 'Fort Orsk has fallen. The valley is free.' : 'The contract is over.'}</b><p>${c.over === 'won' ? `It took ${c.day} days and cost ${c.fallen.length} of your people.` : 'No mercs left, and no money to hire more.'}</p></div>`;
+    alert = `<div class="alert ${c.over}"><b>${c.over === 'won' ? 'Fort Orsk has fallen. The valley is free.' : 'The contract is over.'}</b><p>${c.over === 'won' ? `It took ${c.day} days and cost ${c.fallen.length} of your people.` : 'No mercs left, and no money to hire more.'}</p>${c.over === 'won' ? '<button data-s="ending" class="go">Read how it ended</button>' : ''}</div>`;
   } else if (c.pending) {
     const p = c.pending;
-    alert = `<div class="alert fight"><b>${p.defend ? 'Under attack' : 'Contact'} at ${esc(sectorDef(p.sector).name)}</b><p>${p.enemies} hostiles. ${p.defend ? 'They are coming to you.' : 'They have not seen you yet.'}</p><button data-s="fight" class="go">To battle</button></div>`;
+    alert = `<div class="alert fight"><b>${p.defend ? 'Under attack' : 'Contact'} at ${esc(sectorDef(p.sector).name)}</b><p>${p.enemies} hostiles. ${p.defend ? 'They are coming to you.' : 'They have not seen you yet.'}${p.night ? ' It is dark: nobody will see far.' : ''}</p><button data-s="fight" class="go">To battle</button></div>`;
   } else if (v.report) {
     alert = `<div class="alert ${v.report.outcome}"><b>After action</b>${v.report.lines.map((l) => `<p>${esc(l)}</p>`).join('')}</div>`;
   }
@@ -74,17 +76,32 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
         const f = u.hp / u.maxHp;
         return `<div class="sq"><span class="pic">${portrait(m)}</span><div class="who"><b>${esc(u.name)}</b> <span>${esc(u.kind)} · L${u.stats.level} · ${moraleWord(u.morale)}</span>
           <div class="bar"><i style="width:${f * 100}%;background:${f > 0.6 ? 'var(--good)' : f > 0.3 ? 'var(--warn)' : 'var(--bad)'}"></i></div>
-          <span>${u.hp}/${u.maxHp} HP · ${money(Math.round(m.fee * WAGE))}/day · ${u.kills} kills</span></div>
+          <span>${u.hp}/${u.maxHp} HP · ${money(wageOf(u.name))}/day · ${u.kills} kills</span></div>
           <button data-s="dismiss:${esc(u.name)}" ${locked ? 'disabled' : ''}>${v.confirmDismiss === u.name ? 'Sure?' : 'Pay off'}</button></div>`;
       }).join('')
     : '<p class="note">Nobody on the payroll. Hire a team to carry on.</p>';
+
+  const people = c.localsIn(v.selected).map((l) => {
+    const open = c.locals[l.id] === 'met';
+    const why = l.job?.pay ? c.canPay(l.id) : null;
+    const clinic = l.service === 'clinic' ? c.canClinic() : null;
+    return `<section class="local"><h3><i class="dot" style="background:${l.color}"></i>${esc(l.name)} <span>${esc(l.role)}</span></h3>
+      <p class="say">“${esc(open || !l.job ? l.meet : l.after)}”</p>
+      ${l.job ? `<p class="note">${open ? `Job: ${esc(l.job.title)}. Reward: ${esc(l.job.rewardText)}.` : `Done: ${esc(l.job.rewardText)}.`}</p>` : ''}
+      <div class="acts">${open && l.job?.pay ? act(`pay:${l.id}`, `Pay <kbd>${money(l.job.pay)}</kbd>`, why, 'go') : ''}${l.service === 'clinic' ? act('clinic', `Treat everyone <kbd>${money(CLINIC_COST)} · 12h</kbd>`, clinic) : ''}</div>
+    </section>`;
+  }).join('');
+  const open = c.openJobs();
+  const jobs = open.length
+    ? `<section><h3>Jobs</h3>${open.map((l) => `<p class="note"><b>${esc(l.job!.title)}</b> for ${esc(l.name)}: ${l.job!.hold ? `take ${esc(sectorDef(l.job!.hold).name)} (${l.job!.hold})` : `bring ${money(l.job!.pay!)} to ${esc(sectorDef(l.sector).name)}`}.</p>`).join('')}</section>`
+    : '';
 
   const net = c.income() - c.wages();
   root.innerHTML = `
     <header class="s-top">
       <div class="brand">DISCORDANT UNION <span>The Halden Valley</span></div>
       <div class="figs">
-        <span><b>${c.clock}</b></span>
+        <span><b>${c.clock}</b> ${isNight(c.hour) ? '<i class="night">night</i>' : ''}</span>
         <span>Cash <b>${money(c.cash)}</b></span>
         <span>Income <b>${money(c.income())}</b></span>
         <span>Wages <b>${money(c.wages())}</b></span>
@@ -107,12 +124,16 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
           <h3>Orders <span>at ${esc(sectorDef(here).name)}</span></h3>
           <div class="acts">
             ${act('rest:6', 'Rest <kbd>6h</kbd>', c.squad.length ? null : 'No squad')}
-            ${act('rest:24', 'Rest <kbd>24h</kbd>', c.squad.length ? null : 'No squad')}
+            ${act('until:6', 'Until dawn', c.squad.length ? null : 'No squad')}
+            ${act('until:20', 'Until dark', c.squad.length ? null : 'No squad')}
+            ${act('shop', `Shop`, c.shop() ? null : 'Merchants trade in Low Ferry, Sant Aldo and Marrow, once you hold them')}
             ${act('train', `Train militia <kbd>${money(MILITIA_COST)} · ${MILITIA_HOURS}h</kbd>`, train)}
             ${act('resupply', `Resupply <kbd>${money(RESUPPLY_COST)}</kbd>`, supply)}
             ${act('hire', `Hire <kbd>${c.squad.length}/${MAX_SQUAD}</kbd>`, c.squad.length >= MAX_SQUAD ? 'The squad is full' : MERCS.every((m) => c.hireProblem(m.id)) ? 'Nobody you can hire right now' : null)}
           </div>
         </section>
+        ${people}
+        ${jobs}
         <section><h3>Squad</h3>${squad}</section>
         <section class="s-log"><h3>Dispatches</h3>${c.log.slice(-9).reverse().map((l) => `<p>${esc(l)}</p>`).join('')}</section>
       </aside>

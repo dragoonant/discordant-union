@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { Campaign, MILITIA_COST, START_CASH, WAGE } from '../src/campaign/campaign';
+import { Campaign, isNight, MILITIA_COST, START_CASH, WAGE } from '../src/campaign/campaign';
+import { CLINIC_COST } from '../src/campaign/locals';
+import { hitChance } from '../src/sim/combat';
+import { ITEMS } from '../src/sim/items';
+import { BOSS } from '../src/sim/sectorgen';
 import { neighbours, route, WORLD } from '../src/campaign/world';
 import { MERCS } from '../src/data/mercs';
 import { Game } from '../src/sim/game';
@@ -54,7 +58,7 @@ describe('campaign', () => {
     team(c);
     const paid = fee('vega') + fee('brick') + fee('okafor') + fee('wren');
     expect(c.cash).toBe(START_CASH - paid);
-    expect(c.hireProblem('pike')).toMatch(/full/);
+    expect(c.hireProblem('nela')).toMatch(/Not for hire/);
     expect(c.wages()).toBe(Math.round(fee('vega') * WAGE) + Math.round(fee('brick') * WAGE) + Math.round(fee('okafor') * WAGE) + Math.round(fee('wren') * WAGE));
     const before = c.cash;
     c.wait(16); // 08:00 to midnight
@@ -175,5 +179,120 @@ describe('campaign', () => {
     d.wait(100);
     expect(d.log).toEqual(c.log); // same dice after loading
     expect(d.travel('C4')).toBe(true);
+  });
+
+  it('locals speak up when their sector is taken, and holding what they ask for pays off', () => {
+    const c = new Campaign(1);
+    team(c);
+    c.travel('A3');
+    c.travel('A2');
+    decide(c, 'player');
+    expect(c.localsIn('A2').map((l) => l.id).sort()).toEqual(['amara', 'brandt']);
+    expect(c.openJobs().map((l) => l.id)).toEqual(['brandt']);
+    const income = c.income();
+    const cash = c.cash;
+    c.travel('A3');
+    c.travel('B3');
+    decide(c, 'player');
+    expect(c.locals.brandt).toBe('done');
+    expect(c.income()).toBe(income + 250);
+    expect(c.cash).toBeGreaterThanOrEqual(cash + 1500);
+  });
+
+  it('a rescued local can be hired, cheaply', () => {
+    const c = new Campaign(1);
+    team(c, ['pike']);
+    c.sectors.C4.owner = 'player';
+    c.sectors.C2.owner = 'player';
+    c.travel('B4');
+    expect(c.locals.tomas).toBe('done');
+    expect(c.hireProblem('nela')).toMatch(/only join in a sector you hold/);
+    c.travel('C4');
+    expect(c.hire('nela')).toBe(true);
+    expect(c.wages()).toBe(Math.round(900 * WAGE) + 150);
+  });
+
+  it('paying a local buys what they promised', () => {
+    const c = new Campaign(1);
+    team(c, ['pike']);
+    c.sectors.E2.owner = 'player';
+    c.squadAt = 'E3';
+    c.travel('E2');
+    expect(c.canPay('dace')).toBeNull();
+    const before = c.sectors.E1.garrison;
+    expect(c.payLocal('dace')).toBe(true);
+    expect(c.sectors.E1.garrison).toBe(before - 4);
+    expect(c.payLocal('dace')).toBe(false);
+  });
+
+  it('shops sell by the lot, buy back cheap, and keep the best behind a favour', () => {
+    const c = new Campaign(1);
+    team(c, ['pike']);
+    c.cash = 5000;
+    expect(c.shop()).toBeNull();
+    c.sectors.D2.owner = 'player';
+    c.squadAt = 'D2';
+    expect(c.shop()!.stock).not.toContain('sniper');
+    expect(c.buy('Pike', 'sniper')).toBe(false);
+    c.arsenals.push('D2');
+    expect(c.buy('Pike', 'sniper')).toBe(true);
+    expect(c.buy('Pike', 'a762')).toBe(true);
+    expect(c.cash).toBe(5000 - ITEMS.sniper.price - 80);
+    const pike = c.squad[0];
+    expect(pike.pack.find((p) => p.id === 'a762')!.qty).toBe(20);
+    const cash = c.cash;
+    expect(c.sell('Pike', pike.pack.findIndex((p) => p.id === 'sniper'))).toBe(true);
+    expect(c.cash).toBe(cash + Math.floor(ITEMS.sniper.price * 0.4));
+  });
+
+  it('the clinic mends everyone for a price', () => {
+    const c = new Campaign(1);
+    team(c, ['pike']);
+    c.sectors.A2.owner = 'player';
+    c.squadAt = 'A2';
+    c.squad[0].hp = 5;
+    const cash = c.cash;
+    expect(c.clinic()).toBe(true);
+    expect(c.squad[0].hp).toBe(c.squad[0].maxHp);
+    expect(c.cash).toBeLessThanOrEqual(cash - CLINIC_COST + 0);
+  });
+
+  it('a battle joined after dark is fought half blind, unless you brought goggles', () => {
+    const c = new Campaign(1);
+    team(c, ['vega', 'pike']);
+    c.waitUntil(18);
+    expect(c.hour % 24).toBe(18);
+    c.travel('A3');
+    expect(isNight(c.hour)).toBe(true);
+    c.travel('B3');
+    expect(c.pending!.night).toBe(true);
+    const g = new Game(c.startBattle(), 1);
+    const [vega, pike] = g.units;
+    expect(g.night).toBe(true);
+    expect(g.sightOf(vega)).toBe(8);
+    pike.pack.push({ id: 'nvg', qty: 1 });
+    expect(g.sightOf(pike)).toBe(13);
+    const far = g.alive('enemy')[0];
+    expect(hitChance(g, vega, far, { aim: 0, part: 'torso', burst: false }).mods.some((m) => m.label === 'Darkness')).toBe(true);
+    expect(hitChance(g, pike, far, { aim: 0, part: 'torso', burst: false }).mods.some((m) => m.label === 'Darkness')).toBe(false);
+  });
+
+  it('the General is at the fort until he is killed', () => {
+    const c = new Campaign(1);
+    team(c);
+    c.squadAt = 'D1';
+    c.travel('E1');
+    const g = new Game(c.startBattle(), 1);
+    const boss = g.units.find((u) => u.name === BOSS)!;
+    expect(boss).toBeTruthy();
+    expect(g.alive('enemy').length).toBe(c.pending!.enemies + 1);
+    boss.alive = false;
+    g.retreat();
+    c.finishBattle(g);
+    expect(c.bossDead).toBe(true);
+    expect(c.sectors.E1.garrison).toBe(11);
+    c.squadAt = 'D1';
+    c.travel('E1');
+    expect(c.startBattle().units.some((u) => u.name === BOSS)).toBe(false);
   });
 });

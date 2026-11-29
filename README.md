@@ -3,7 +3,7 @@
 A turn-based squad tactics game for the browser, in the tradition of the late-90s mercenary classics:
 deep simulation, mercs with personality, and an interface that shows its working.
 
-## Status: steps 1 to 3 of 4
+## Status: all four planned steps
 
 A small open campaign: land in the Halden Valley, hire a squad, and take twenty sectors' worth of
 country back from General Orsk, ending at his fort.
@@ -38,6 +38,15 @@ Strategic layer (step 3):
 - Wounds heal with rest, kills make mercs better, the dead stay dead
 - Retreat from a fight that is going wrong; the campaign is saved in the browser between visits
 
+Campaign content (step 4):
+
+- Locals in the towns, mines and farms with their own problems; solving them earns money, income, a recruit, better stock or a weaker fort
+- Shops in the three towns, each with different stock, and a gunsmith whose back room has to be earned
+- Twelve weapons across five calibres, night goggles, and a clinic
+- Night battles: everyone sees less far, which cuts both ways
+- New enemies: grenadiers who use their grenades, machine gunners, and General Orsk himself at the fort
+- Squads of up to six, an opening briefing, and an ending written from how your campaign actually went
+
 ## Run it
 
 ```
@@ -65,6 +74,3 @@ npm run build    # single self-contained dist/index.html
 6. Grounded tone, dry humour
 7. An open sector map
 
-## Next
-
-4. Campaign content: townspeople and quests, shops, more weapons and enemies, night, a proper ending

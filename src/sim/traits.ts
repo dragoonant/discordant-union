@@ -21,6 +21,7 @@ export const TRAITS: Record<string, Trait> = {
   hothead: { name: 'Hothead', desc: 'Morale swings twice as hard, up and down.', bad: true },
   arrogant: { name: 'Arrogant', desc: "Takes no heart from anyone else's kills.", bad: true },
   shaky: { name: 'Shaky Hands', desc: 'Aiming past the second level gains nothing.', bad: true },
+  nightowl: { name: 'Night Eyes', desc: 'Sees half as far again in the dark, with or without goggles.' },
   softhearted: { name: 'Soft-hearted', desc: 'Takes a teammate going down twice as hard.', bad: true },
 };
 

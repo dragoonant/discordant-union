@@ -1,9 +1,10 @@
 import './style.css';
 import { hitChance, MAX_AIM } from '../sim/combat';
-import { BattleReport, Campaign, MAX_SQUAD, WAGE } from '../campaign/campaign';
+import { BattleReport, Campaign, MAX_SQUAD, wageOf } from '../campaign/campaign';
+import { BRIEFING, epilogue } from '../campaign/ending';
 import { Bark, barkLine, mercByName, MERCS } from '../data/mercs';
 import { aidCost, DROP_AP, Game, GRENADE_AP, grenadeRange, PICKUP_AP, STANCE_AP, SWAP_AP, WEAR_AP } from '../sim/game';
-import { def, grenades, ITEMS, itemLabel, PACK_SLOTS, spareRounds } from '../sim/items';
+import { def, grenades, ITEMS, itemLabel, PACK_SLOTS, sellValue, spareRounds } from '../sim/items';
 import { computeReach, findPath } from '../sim/path';
 import { GameMap } from '../sim/map';
 import { moraleWord, TRAITS } from '../sim/traits';
@@ -45,6 +46,7 @@ let campaign: Campaign;
 let retreatArmed = false;
 const strat: StratView = { selected: 'A4', report: null, confirmDismiss: '', confirmNew: false };
 const SAVE_KEY = 'discordant-union-campaign';
+let shopMerc = '';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const selected = (): Unit | undefined => game.units[ui.selectedId];
@@ -329,6 +331,7 @@ function renderHud() {
   ret.textContent = retreatArmed ? 'Confirm retreat' : 'Retreat';
   ret.classList.toggle('on', retreatArmed);
 
+  $('mercs').classList.toggle('many', g.units.filter((m) => m.side === 'player').length > 4);
   $('mercs').innerHTML = g.units
     .filter((m) => m.side === 'player')
     .map((m, i) => {
@@ -567,6 +570,15 @@ document.addEventListener('click', (e) => {
   else if (el.dataset.inv) doInv(el.dataset.inv);
   else if (el.dataset.hire) toggleHire(el.dataset.hire);
 });
+$('shop').addEventListener('click', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-shop]');
+  if (el) shopAction(el.dataset.shop!);
+});
+$('shop-done').addEventListener('click', () => {
+  $('shop').classList.add('hidden');
+  renderStrategic($('strat'), campaign, strat);
+});
+$('story-done').addEventListener('click', () => $('story').classList.add('hidden'));
 $('strat').addEventListener('click', (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>('[data-sector],[data-s]');
   if (!el) return;
@@ -615,7 +627,7 @@ function loadCampaign(): Campaign | null {
 function renderRoster() {
   const c = campaign;
   $('budget').innerHTML = `Cash <b>${money(c.cash)}</b><br>Squad <b>${c.squad.length}</b> of ${MAX_SQUAD}`;
-  $('roster-grid').innerHTML = MERCS.map((m) => {
+  $('roster-grid').innerHTML = MERCS.filter((m) => !m.locked || c.unlocked.includes(m.id)).map((m) => {
     const s = m.spec.stats;
     const mine = c.squad.some((u) => u.name === m.name);
     const why = c.hireProblem(m.id);
@@ -623,7 +635,7 @@ function renderRoster() {
     const feels = [m.spec.likes?.length ? `Likes <b>${m.spec.likes.join(', ')}</b>` : '', m.spec.dislikes?.length ? `Can't stand <b>${m.spec.dislikes.join(', ')}</b>` : ''].filter(Boolean).join(' · ');
     const tag = mine ? 'HIRED' : c.fallen.includes(m.name) ? 'KILLED' : '';
     return `<button class="hirecard ${mine ? 'in' : ''}" style="--c:${m.color}" data-hire="${m.id}" ${why ? 'disabled' : ''} title="${esc(why ?? `Hire ${m.name}`)}">
-      <div class="who">${portrait(m)}<div><div class="nm">${esc(m.name)}</div><div class="sub">${esc(m.fullName)} · ${m.age}<br>${esc(m.role)}, ${esc(m.from)}</div></div><div class="fee"><span>${tag}</span>${money(m.fee)}<div class="sub">+${money(Math.round(m.fee * WAGE))}/day</div></div></div>
+      <div class="who">${portrait(m)}<div><div class="nm">${esc(m.name)}</div><div class="sub">${esc(m.fullName)} · ${m.age}<br>${esc(m.role)}, ${esc(m.from)}</div></div><div class="fee"><span>${tag}</span>${money(m.fee)}<div class="sub">+${money(wageOf(m.name))}/day</div></div></div>
       <div class="statline"><span><b>${m.spec.hp}</b>HP</span><span><b>${s.agility}</b>AGI</span><span><b>${s.dexterity}</b>DEX</span><span><b>${s.marksmanship}</b>MRK</span><span><b>${s.medical}</b>MED</span><span><b>${s.level}</b>LVL</span></div>
       <div class="chips">${(m.spec.traits ?? []).map((t) => `<span class="chip ${TRAITS[t].bad ? 'bad' : ''}" title="${esc(TRAITS[t].desc)}">${TRAITS[t].name}</span>`).join('')}</div>
       <div class="bio">${esc(m.bio)}</div>
@@ -664,7 +676,7 @@ function stratAction(a: string) {
   sfx.click();
   if (verb !== 'dismiss') strat.confirmDismiss = '';
   if (verb !== 'new') strat.confirmNew = false;
-  if (verb !== 'fight' && verb !== 'hire' && verb !== 'new' && verb !== 'dismiss') strat.report = null;
+  if (!['fight', 'hire', 'new', 'dismiss', 'shop', 'ending'].includes(verb)) strat.report = null;
   switch (verb) {
     case 'travel':
       c.travel(strat.selected);
@@ -673,6 +685,19 @@ function stratAction(a: string) {
     case 'rest':
       c.wait(+arg);
       break;
+    case 'until':
+      c.waitUntil(+arg);
+      break;
+    case 'pay':
+      c.payLocal(arg);
+      break;
+    case 'clinic':
+      c.clinic();
+      break;
+    case 'shop':
+      return showShop();
+    case 'ending':
+      return showStory(epilogue(c).title, epilogue(c).paragraphs);
     case 'train':
       c.trainMilitia();
       break;
@@ -696,7 +721,8 @@ function stratAction(a: string) {
         campaign = new Campaign((Math.random() * 2 ** 31) | 0);
         saveCampaign();
         showStrat(null);
-        return showRoster();
+        showRoster();
+        return showStory('The Halden contract', BRIEFING);
       }
       break;
   }
@@ -723,6 +749,7 @@ function startBattle() {
   view.centerOn(mercs[0].x + 0.5, mercs[0].y + 0.5);
   started = true;
   log(p.defend ? `${p.enemies} of them, coming in fast. Hold ${game.name}.` : `${game.name}. ${p.enemies} hostiles, and they have not seen you.`);
+  if (game.night) log('It is dark. Nobody sees far tonight.');
   if (!helpSeen) {
     helpSeen = true;
     $('help').classList.remove('hidden');
@@ -736,6 +763,53 @@ function endBattle() {
   const report = campaign.finishBattle(game);
   saveCampaign();
   showStrat(report);
+  if (campaign.over === 'won') showStory(epilogue(campaign).title, epilogue(campaign).paragraphs);
+}
+
+function showStory(title: string, paragraphs: string[]) {
+  $('story-title').textContent = title;
+  $('story-text').innerHTML = paragraphs.map((p) => `<p>${esc(p)}</p>`).join('');
+  $('story').classList.remove('hidden');
+  $('story').querySelector('.card')!.scrollTop = 0;
+}
+
+function showShop() {
+  const shop = campaign.shop();
+  if (!shop) return;
+  if (!campaign.squad.some((u) => u.name === shopMerc)) shopMerc = campaign.squad[0].name;
+  const u = campaign.squad.find((x) => x.name === shopMerc)!;
+  $('shop-name').textContent = shop.keeper;
+  $('shop-cash').innerHTML = `Cash <b>${money(campaign.cash)}</b>`;
+  const stock = shop.stock.map((id) => {
+    const d = ITEMS[id];
+    const cost = d.price * d.lot;
+    const w = d.weapon;
+    const detail = w ? `${w.caliber} · damage ${w.damage} · range ${w.range} · ${w.apSingle} AP${w.burst ? ` · burst of ${w.burst}` : ''} · holds ${w.magSize}` : d.protection ? `stops ${Math.round(d.protection * 100)}% when new` : '';
+    const full = u.pack.length >= PACK_SLOTS && !u.pack.some((p) => p.id === id && ['ammo', 'grenade', 'medkit'].includes(d.kind));
+    return `<div class="srow"><div class="nm">${esc(d.name)}${d.lot > 1 ? ` ×${d.lot}` : ''}<small>${esc([detail, d.note].filter(Boolean).join('. '))}</small></div><span class="pr">${money(cost)}</span><button data-shop="buy:${id}" ${campaign.cash < cost || full ? 'disabled' : ''} title="${full ? 'Pack is full' : ''}">Buy</button></div>`;
+  }).join('');
+  const pack = u.pack.map((it, i) => {
+    const k = def(it).kind;
+    const use = k === 'weapon' ? `<button data-shop="equip:${i}">Use</button>` : k === 'vest' || k === 'helmet' ? `<button data-shop="equip:${i}">Wear</button>` : '';
+    return `<div class="srow"><div class="nm">${esc(itemLabel(it))}</div>${use}<span class="pr">${money(sellValue(it))}</span><button data-shop="sell:${i}">Sell</button></div>`;
+  }).join('');
+  $('shop-body').innerHTML = `<div><h4>For sale</h4>${stock}</div>
+    <div><div class="tabs">${campaign.squad.map((m) => `<button data-shop="who:${esc(m.name)}" class="${m.name === shopMerc ? 'on' : ''}">${esc(m.name)}</button>`).join('')}</div>
+    <h4>${esc(u.name)} is using</h4><div class="srow"><div class="nm">${esc(u.weapon.name)} [${u.ammo}/${u.weapon.magSize}]<small>${u.weapon.caliber} · ${spareRounds(u)} spare rounds · ${u.vest ? esc(itemLabel(u.vest)) : 'no vest'} · ${u.helmet ? esc(itemLabel(u.helmet)) : 'no helmet'}</small></div></div>
+    <h4 style="margin-top:10px">Pack ${u.pack.length}/${PACK_SLOTS}</h4>${pack || '<p class="note">Empty.</p>'}
+    </div>`;
+  $('shop').classList.remove('hidden');
+}
+
+function shopAction(a: string) {
+  const [verb, arg] = a.split(':');
+  sfx.click();
+  if (verb === 'who') shopMerc = arg;
+  else if (verb === 'buy') campaign.buy(shopMerc, arg);
+  else if (verb === 'sell') campaign.sell(shopMerc, +arg);
+  else if (verb === 'equip') campaign.equip(shopMerc, +arg);
+  saveCampaign();
+  showShop();
 }
 
 const KEYS: Record<string, string> = { s: 'stand', c: 'crouch', p: 'prone', r: 'reload', b: 'burst', g: 'grenade', l: 'look', t: 'part', f: 'aid', i: 'inv', enter: 'endturn' };
@@ -807,5 +881,8 @@ game = new Game({ name: '', map: new GameMap(4, 4), units: [] }, 1); // an empty
 campaign = loadCampaign() ?? new Campaign((Math.random() * 2 ** 31) | 0);
 Object.assign(window, { game, __view: view, campaign });
 showStrat(null);
-if (!campaign.squad.length && !campaign.over && campaign.day === 1) showRoster();
+if (!campaign.squad.length && !campaign.over && campaign.day === 1) {
+  showRoster();
+  showStory('The Halden contract', BRIEFING);
+}
 requestAnimationFrame(frame);

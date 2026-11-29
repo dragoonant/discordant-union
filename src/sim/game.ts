@@ -1,7 +1,7 @@
 import { runAIUnit } from './ai';
 import { hitChance, lineOfFire, PART_MULT, shotCost, ShotOpts } from './combat';
 import { addItem, def, grenades, ITEMS, itemLabel, spareRounds, takeItem, takeRounds } from './items';
-import { canSee, lineTiles, markVisibleTiles, rayBlocked } from './los';
+import { canSee, lineTiles, markVisibleTiles, rayBlocked, SIGHT } from './los';
 import { FULL, GameMap, OBJ } from './map';
 import { stepCost } from './path';
 import { Rand, randInt, randRange, RNG } from './rng';
@@ -10,6 +10,8 @@ import { BodyPart, facingTo, GameEvent, Item, MoveResult, Point, ROOF_H, Side, S
 
 export interface Scenario {
   name: string;
+  /** Fought in the dark: everyone sees less far. */
+  night?: boolean;
   map: GameMap;
   units: Unit[];
 }
@@ -46,6 +48,7 @@ export class Game {
   map: GameMap;
   units: Unit[];
   name: string;
+  night: boolean;
   rng: Rand;
   turn = 1;
   active: Side = 'player';
@@ -79,6 +82,7 @@ export class Game {
     this.map = scn.map;
     this.units = scn.units;
     this.name = scn.name;
+    this.night = !!scn.night;
     this.rng = typeof rng === 'number' ? new RNG(rng) : rng;
     this.visible = new Uint8Array(this.map.w * this.map.h);
     this.explored = new Uint8Array(this.map.w * this.map.h);
@@ -103,6 +107,12 @@ export class Game {
   }
   unitAt(x: number, y: number, level = 0): Unit | undefined {
     return this.units.find((u) => u.alive && u.x === x && u.y === y && u.level === level);
+  }
+  /** How far this unit can see: less at night, unless it has goggles or the eyes for it. */
+  sightOf(u: Unit): number {
+    if (!this.night) return SIGHT;
+    const goggles = u.pack.some((p) => p.id === 'nvg');
+    return Math.round((goggles ? 13 : 8) * (has(u, 'nightowl') ? 1.4 : 1));
   }
   /**
    * Buildings whose roof the player should see through: any with a merc inside,
@@ -571,8 +581,9 @@ export class Game {
     for (const v of this.units) {
       if (!v.alive) continue;
       const set = new Set<number>();
+      const sight = this.sightOf(v);
       for (const t of this.units) {
-        if (!t.alive || t.side === v.side || !canSee(this.map, v, t)) continue;
+        if (!t.alive || t.side === v.side || !canSee(this.map, v, t, sight)) continue;
         set.add(t.id);
         seen[v.side].add(t.id);
         if (!old.get(v.id)?.has(t.id)) pairs.push([v.id, t.id]);
@@ -586,7 +597,7 @@ export class Game {
     this.seen = seen;
 
     this.visible.fill(0);
-    for (const u of this.alive('player')) markVisibleTiles(this.map, u, this.visible);
+    for (const u of this.alive('player')) markVisibleTiles(this.map, u, this.visible, this.sightOf(u));
     for (let i = 0; i < this.visible.length; i++) {
       if (!this.visible[i]) continue;
       this.explored[i] = 1;

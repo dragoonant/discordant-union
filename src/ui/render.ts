@@ -682,6 +682,11 @@ export class Renderer {
       ctx.setLineDash([]);
     }
 
+    if (g.night) {
+      // moonlight: everything cooler and dimmer, effects and labels left bright on top
+      ctx.fillStyle = 'rgba(14, 22, 58, 0.42)';
+      ctx.fillRect(0, 0, this.w, this.h);
+    }
     this.fx = this.fx.filter((f) => now - f.t0 < f.dur);
     for (const f of this.fx) f.draw(ctx, (now - f.t0) / f.dur);
   }
