@@ -978,7 +978,7 @@ export class Renderer {
       const a = this.toScreen(sel.x + 0.5, sel.y + 0.5);
       const b = this.toScreen(ui.target.x + 0.5, ui.target.y + 0.5);
       ctx.setLineDash([6, 5]);
-      ctx.strokeStyle = ui.calc.blocked ? 'rgba(160,160,160,0.7)' : ui.calc.chance >= 60 ? 'rgba(126,211,107,0.85)' : ui.calc.chance >= 30 ? 'rgba(230,193,74,0.85)' : 'rgba(224,86,74,0.85)';
+      ctx.strokeStyle = ui.calc.blocked ? 'rgba(160,160,160,0.7)' : ui.calc.net >= 60 ? 'rgba(126,211,107,0.85)' : ui.calc.net >= 30 ? 'rgba(230,193,74,0.85)' : 'rgba(224,86,74,0.85)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(a.x, a.y - 18 - sel.level * ROOF_PX);

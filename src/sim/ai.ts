@@ -30,7 +30,7 @@ async function step(g: Game, u: Unit, isInterrupt: boolean): Promise<boolean> {
         let best = targets[0];
         let bestChance = -1;
         for (const t of targets) {
-          const c = hitChance(g, u, t, plain(0)).chance + (t.hp < 25 ? 8 : 0);
+          const c = hitChance(g, u, t, plain(0)).net + (t.hp < 25 ? 8 : 0);
           if (c > bestChance) [best, bestChance] = [t, c];
         }
         // a poor shot is worth giving up for a better position, once
@@ -163,7 +163,7 @@ async function advance(g: Game, u: Unit, target: Unit, budget: number): Promise<
     u.y = Math.floor(i / g.map.w);
     if (g.lineOfFire(u, target)) {
       const d = dist(u, target);
-      let score = hitChance(g, u, target, plain(0)).chance - c * 0.8;
+      let score = hitChance(g, u, target, plain(0)).net - c * 0.8;
       if (coverBetween(g.map, target.x, target.y, u.x, u.y).cover) score += 15;
       if (d < 3) score -= 12;
       if (score > bestScore) [best, bestScore] = [i, score];

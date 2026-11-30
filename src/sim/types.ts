@@ -122,7 +122,7 @@ export type GameEvent =
   | { type: 'stance'; unitId: number }
   | { type: 'face'; unitId: number }
   | { type: 'reload'; unitId: number }
-  | { type: 'shot'; shooterId: number; from: Step; to: Step; hit: boolean }
+  | { type: 'shot'; shooterId: number; from: Step; to: Step; hit: boolean; /** Set when the shot was on target but cover took it. */ stoppedBy?: string }
   | { type: 'damage'; unitId: number; byId: number; amount: number; part: BodyPart; killed: boolean; stray: boolean; armorBroke: string | null }
   | { type: 'bleed'; unitId: number; amount: number; killed: boolean }
   | { type: 'gear'; unitId: number; action: 'pickup' | 'drop' | 'equip' | 'bandage'; item: string; targetId?: number; heal?: number }

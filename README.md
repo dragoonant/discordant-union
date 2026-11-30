@@ -13,6 +13,7 @@ Tactical combat (step 1):
 - Action points for everything: moving, stance, aiming, firing, reloading, turning
 - Line of sight with a vision cone, fog of war, and last-known-position markers
 - Three stances; low cover hides a prone soldier and protects a crouched one
+- Cover physically stops bullets: a shot that was on target can still thud into the sandbags, more often the more of the body part they screen (a standing soldier's head is clear, a crouched torso is not). The stop chance is shown with the hit chance
 - Chance to hit is shown before you fire, with every modifier itemised
 - Missed bullets keep flying and can hit cover, walls or bystanders; cover can be destroyed
 - Aimed shots at head, torso or legs; burst fire; grenades

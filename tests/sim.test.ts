@@ -79,10 +79,48 @@ describe('shooting', () => {
     expect(hitChance(g, s, far, { ...torso, aim: 3 }).chance).toBe(b + 18);
     g.map.put(13, 1, 'sandbag');
     const covered = hitChance(g, s, far, torso);
-    expect(covered.chance).toBe(b - 25);
+    expect(covered.chance).toBe(b - 10);
     expect(covered.mods.some((m) => m.label === 'Target behind cover')).toBe(true);
     // the itemised modifiers are the whole story
     expect(covered.mods.reduce((n, m) => n + m.value, 0)).toBe(covered.chance);
+    // and the sandbags get their own say on a shot that was on target
+    expect(covered.coverStop).toBe(23);
+    expect(covered.coverLabel).toBe('sandbags');
+    expect(covered.net).toBe(Math.round((covered.chance * 77) / 100));
+  });
+
+  it('screens more of a crouched target than a standing one, and never a standing head', () => {
+    const g = game(['.............s..', '................'], [soldier(0, 'player', 0, 0), soldier(1, 'enemy', 14, 0), soldier(2, 'enemy', 14, 1)]);
+    const [s, t, clear] = g.units;
+    const stop = (part: 'head' | 'torso' | 'legs') => hitChance(g, s, t, { ...torso, part }).coverStop;
+    expect([stop('head'), stop('torso'), stop('legs')]).toEqual([0, 23, 45]);
+    t.stance = 'crouch';
+    expect([stop('head'), stop('torso'), stop('legs')]).toEqual([23, 45, 45]);
+    const open = hitChance(g, s, clear, torso);
+    expect(open.coverStop).toBe(0);
+    expect(open.net).toBe(open.chance);
+  });
+
+  it('lets cover stop a bullet that was on target', async () => {
+    // first roll passes the to-hit check, second falls under the stop chance
+    const g = game(['.....c..'], [soldier(0, 'player', 0, 0), soldier(1, 'enemy', 6, 0)], fixed(0, 0.1));
+    const events: GameEvent[] = [];
+    g.onEvent = (e) => void events.push(e);
+    await g.cmdShoot(g.units[0], g.units[1], torso);
+    expect(g.units[1].hp).toBe(60);
+    expect(events.some((e) => e.type === 'shot' && !e.hit && e.to.x === 5)).toBe(true);
+    expect(events.some((e) => e.type === 'objHit' && e.kind === 'crate')).toBe(true);
+    expect(g.map.obj(5, 0)!.hp).toBeLessThan(40);
+  });
+
+  it('wounds through cover when the stop roll fails, and always on a standing head shot', async () => {
+    const g = game(['.....c..'], [soldier(0, 'player', 0, 0), soldier(1, 'enemy', 6, 0)], fixed(0, 0.9, 0.5));
+    await g.cmdShoot(g.units[0], g.units[1], torso);
+    expect(g.units[1].hp).toBeLessThan(60);
+    const h = game(['.....c..'], [soldier(0, 'player', 0, 0), soldier(1, 'enemy', 6, 0, { hp: 200 })], fixed(0));
+    await h.cmdShoot(h.units[0], h.units[1], { ...torso, part: 'head' });
+    expect(h.units[1].hp).toBeLessThan(200);
+    expect(h.map.obj(5, 0)!.hp).toBe(40);
   });
 
   it('spends AP and ammo, and a hit can kill and end the fight', async () => {

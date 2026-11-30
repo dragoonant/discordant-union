@@ -113,7 +113,7 @@ async function present(ev: GameEvent): Promise<void> {
       music('battle');
       await sleep(dur + 50);
       if (!ev.hit && s.side === 'player') {
-        log(`${s.name} misses.`);
+        log(ev.stoppedBy ? `${s.name}'s shot hits the ${ev.stoppedBy}.` : `${s.name} misses.`);
         say(s, 'miss', 0.2);
       }
       return;
@@ -297,15 +297,16 @@ function renderTip() {
     const t = ui.target;
     const frac = t.hp / t.maxHp;
     const state = frac > 0.75 ? 'healthy' : frac > 0.4 ? 'wounded' : 'badly hurt';
-    const col = c.chance >= 60 ? 'var(--good)' : c.chance >= 30 ? 'var(--warn)' : 'var(--bad)';
+    const col = c.net >= 60 ? 'var(--good)' : c.net >= 30 ? 'var(--warn)' : 'var(--bad)';
     const rows = c.mods.map((m) => `<tr><td>${esc(m.label)}</td><td class="${m.value > 0 ? 'pos' : 'neg'}">${m.value > 0 ? '+' : ''}${m.value}</td></tr>`).join('');
     let warn = '';
     if (c.blocked) warn = 'No line of fire';
     else if (u.ammo <= 0) warn = 'Empty — reload (R)';
     else if (u.ap < c.ap) warn = `Needs ${c.ap} AP`;
     html = `<div class="head"><span>${esc(t.kind)}</span><span class="sub">${t.stance === 'stand' ? 'standing' : t.stance === 'crouch' ? 'crouched' : 'prone'} · ${state}</span></div>
-      <div class="chance" style="color:${c.blocked ? 'var(--dim)' : col}">${c.blocked ? '—' : c.chance + '%'} <span class="sub">${ui.part}${ui.burst && u.weapon.burst ? ' · burst' : ''}</span></div>
+      <div class="chance" style="color:${c.blocked ? 'var(--dim)' : col}">${c.blocked ? '—' : c.net + '%'} <span class="sub">${ui.part}${ui.burst && u.weapon.burst ? ' · burst' : ''}</span></div>
       ${c.blocked ? '' : `<table>${rows}</table>`}
+      ${!c.blocked && c.coverStop ? `<div class="sub">On target ${c.chance}% · ${esc(c.coverLabel)} stop ${c.coverStop}% of those</div>` : ''}
       ${warn ? `<div class="warn">${warn}</div>` : `<div class="sub">${c.ap} AP of ${u.ap} · ${coarse ? 'tap again to fire' : 'right-click to aim · T body part'}</div>`}`;
   } else if (u && ui.mode === 'grenade' && ui.hover) {
     html = ui.grenadeOk ? `<div class="head"><span>Throw grenade</span><span>${GRENADE_AP} AP</span></div>` : `<div class="warn">${grenades(u) <= 0 ? 'No grenades' : u.ap < GRENADE_AP ? `Needs ${GRENADE_AP} AP` : 'Out of range'}</div>`;
