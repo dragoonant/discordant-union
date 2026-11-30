@@ -10,7 +10,7 @@ import { computeReach, findPath } from '../sim/path';
 import { GameMap } from '../sim/map';
 import { moraleWord, TRAITS } from '../sim/traits';
 import { BodyPart, facingTo, GameEvent, Point, Stance, Step, Unit } from '../sim/types';
-import { ambience, initAudio, music, sfx, toggleMute } from './audio';
+import { ambience, initAudio, music, sfx, speak, toggleMute } from './audio';
 import { LapApp, lapAction, lapInput, newLapView, renderLaptop } from './laptop';
 import { portrait } from './portrait';
 import { Renderer, UIView } from './render';
@@ -71,8 +71,9 @@ function say(u: Unit, kind: Bark, chance = 1, about?: string) {
   if (u.side !== 'player' || !u.alive || Math.random() > chance) return;
   const line = barkLine(campaign.def(u.name), kind, about);
   if (!line) return;
-  view.say(u.id, line);
-  log(`${u.name}: "${line}"`, 'say');
+  view.say(u.id, line.text);
+  log(`${u.name}: "${line.text}"`, 'say');
+  speak(u.name, line.clips);
 }
 
 async function showBanner(text: string, color: string, ms: number) {

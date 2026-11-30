@@ -64,7 +64,7 @@ describe('the profile form', () => {
     expect(m.spec.weapon).toBe('shotgun');
     expect(m.spec.traits).toHaveLength(2);
     expect(m.fee).toBe(0);
-    expect(barkLine(m, 'allyDown', 'Vega')).toContain('Vega');
+    expect(barkLine(m, 'allyDown', 'Vega')?.text).toContain('Vega');
     expect(barkLine(undefined, 'deploy')).toBeNull();
   });
 });

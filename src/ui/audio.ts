@@ -17,6 +17,7 @@ const SAMPLES: Record<string, number> = {
 const buffers = new Map<string, AudioBuffer[]>();
 
 export type MusicState = 'title' | 'map' | 'tense' | 'battle' | 'victory' | 'defeat';
+const VOICE_BASE = `${import.meta.env.BASE_URL}assets/voice/`;
 const LOOPS: Record<MusicState, boolean> = { title: true, map: true, tense: true, battle: true, victory: false, defeat: false };
 const MUSIC_GAIN = 0.32;
 const tracks = new Map<MusicState, HTMLAudioElement>();
@@ -226,4 +227,77 @@ export function ambience(kind: 'day' | 'night' | null) {
   bed.volume = BED_GAIN;
   bed.muted = muted;
   void bed.play().catch(() => {});
+}
+
+/** Which lines have a recording, once the list has loaded. Anyone not in it speaks in text alone. */
+let clips: Set<string> | null = null;
+const speech = new Map<string, Promise<AudioBuffer | null>>();
+let talking: { who: string; until: number } | null = null;
+let queued: { who: string; clip: string; by: number } | null = null;
+
+async function loadClipList() {
+  clips = new Set();
+  try {
+    const r = await fetch(`${VOICE_BASE}lines.json`);
+    if (r.ok) clips = new Set((await r.json()) as string[]);
+  } catch {
+    // no recordings with this build
+  }
+}
+
+// asked for at once, so the list is in before the first battle can start
+if (typeof document !== 'undefined') void loadClipList();
+
+function clip(id: string): Promise<AudioBuffer | null> {
+  let p = speech.get(id);
+  if (!p) {
+    p = fetch(`${VOICE_BASE}${id}.mp3`)
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('missing'))))
+      .then((b) => ctx!.decodeAudioData(b))
+      .catch(() => null);
+    speech.set(id, p);
+  }
+  return p;
+}
+
+/**
+ * Says a line aloud: the first of these recordings that exists. One voice at a time. A line that comes
+ * up while someone is talking waits its turn, and is dropped if the moment has passed.
+ */
+export function speak(who: string, options: string[]) {
+  if (!ctx || !master || muted || !clips) return;
+  const id = options.find((o) => clips!.has(o));
+  if (id) void utter(who, id, performance.now() + 1800);
+}
+
+async function utter(who: string, id: string, by: number) {
+  const now = performance.now();
+  if (talking && talking.until > now) {
+    if (talking.until > by) return;
+    queued = { who, clip: id, by };
+    return;
+  }
+  const mine = (talking = { who, until: now + 1500 }); // held while the recording loads
+  const buffer = await clip(id);
+  if (!buffer || !ctx || !master || muted) {
+    if (talking === mine) talking = null;
+    return next();
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  const g = ctx.createGain();
+  g.gain.value = 1.5;
+  src.connect(g).connect(master);
+  mine.until = performance.now() + buffer.duration * 1000;
+  src.onended = () => {
+    if (talking === mine) talking = null;
+    next();
+  };
+  src.start();
+}
+
+function next() {
+  const q = queued;
+  queued = null;
+  if (q && performance.now() <= q.by) void utter(q.who, q.clip, q.by);
 }

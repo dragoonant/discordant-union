@@ -337,8 +337,12 @@ export const VOICES: Record<string, { name: string; desc: string; lines: Record<
   },
 };
 
-export function barkLine(m: MercDef | undefined, kind: Bark, about?: string): string | null {
+export function barkLine(m: MercDef | undefined, kind: Bark, about?: string): { text: string; clips: string[] } | null {
   const list = m?.lines[kind];
-  if (!list?.length) return null;
-  return list[Math.floor(Math.random() * list.length)].replace('{n}', about ?? 'them');
+  if (!m || !list?.length) return null;
+  const i = Math.floor(Math.random() * list.length);
+  const key = `${m.id}-${kind}-${i}`;
+  // a line that names someone has a recording for that name, or failing that one without any name
+  const named = list[i].includes('{n}') && about ? [`${key}-${about.toLowerCase()}`] : [];
+  return { text: list[i].replaceAll('{n}', about ?? 'them'), clips: [...named, key] };
 }
