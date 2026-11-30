@@ -1,22 +1,86 @@
-/** Sound effects made on the fly with Web Audio, so there are no files to load. */
+/**
+ * Sound. Recorded effects and music are loaded from `assets/audio/` when they are there; every effect
+ * also has a small Web Audio stand-in, so a build without the files (the single-file one, opened from
+ * disk) still makes noise instead of going silent.
+ */
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let muted = false;
 
+const BASE = `${import.meta.env.BASE_URL}assets/audio/`;
+
+/** Every recorded effect the game knows how to play, and how many takes of it exist. */
+const SAMPLES: Record<string, number> = {
+  'shot-pistol': 1, 'shot-smg': 1, 'shot-carbine': 1, 'shot-rifle': 1, 'shot-shotgun': 1, 'shot-lmg': 1,
+  explosion: 1, distant: 1, reload: 1, hit: 1, ricochet: 1, wood: 1, steps: 1, climb: 1, bandage: 1, loot: 1, interrupt: 1, 'interrupt-sting': 1,
+};
+const buffers = new Map<string, AudioBuffer[]>();
+
+export type MusicState = 'title' | 'map' | 'tense' | 'battle' | 'victory' | 'defeat';
+const LOOPS: Record<MusicState, boolean> = { title: true, map: true, tense: true, battle: true, victory: false, defeat: false };
+const MUSIC_GAIN = 0.32;
+const tracks = new Map<MusicState, HTMLAudioElement>();
+let musicNow: MusicState | null = null;
+let fadeTimer = 0;
+/** Tracks whose file turned out not to be there: the next calmer one plays instead. */
+const missing = new Set<MusicState>();
+const STAND_IN: Partial<Record<MusicState, MusicState>> = { battle: 'tense', tense: 'map', title: 'map' };
+let bed: HTMLAudioElement | null = null;
+let bedKind: 'day' | 'night' | null = null;
+const BED_GAIN = 0.35;
+let lastSteps = 0;
+
+async function loadSample(id: string, takes: number) {
+  const list: AudioBuffer[] = [];
+  for (let k = 1; k <= takes; k++) {
+    try {
+      const r = await fetch(`${BASE}${id}${takes > 1 ? `-${k}` : ''}.mp3`);
+      if (!r.ok || !r.headers.get('content-type')?.startsWith('audio')) continue;
+      list.push(await ctx!.decodeAudioData(await r.arrayBuffer()));
+    } catch {
+      // no file: the stand-in plays for this effect
+    }
+  }
+  if (list.length) buffers.set(id, list);
+}
+
 export function initAudio() {
+  // the first call comes from a click, which is also what lets music that was asked for earlier start
+  const el = musicNow && tracks.get(musicNow);
+  if (el && el.paused) void el.play().catch(() => {});
+  if (bed?.paused) void bed.play().catch(() => {});
   if (ctx) return void ctx.resume();
   try {
     ctx = new AudioContext();
     master = ctx.createGain();
     master.gain.value = 0.5;
     master.connect(ctx.destination);
+    for (const [id, takes] of Object.entries(SAMPLES)) void loadSample(id, takes);
   } catch {
     ctx = null; // no audio available: the game simply plays silent
   }
 }
+
 export function toggleMute(): boolean {
   muted = !muted;
+  for (const el of tracks.values()) el.muted = muted;
+  if (bed) bed.muted = muted;
   return muted;
+}
+
+/** Plays a recorded effect and says whether it had one to play. */
+function sample(id: string, gain = 1, rate = 1): boolean {
+  const list = buffers.get(id);
+  if (!ctx || !master || !list) return false;
+  if (muted) return true;
+  const src = ctx.createBufferSource();
+  src.buffer = list[Math.floor(Math.random() * list.length)];
+  src.playbackRate.value = rate * (0.96 + Math.random() * 0.08);
+  const g = ctx.createGain();
+  g.gain.value = gain;
+  src.connect(g).connect(master);
+  src.start();
+  return true;
 }
 
 function noise(dur: number, freq: number, gain: number, q = 0.7, type: BiquadFilterType = 'lowpass') {
@@ -51,28 +115,115 @@ function tone(from: number, to: number, dur: number, gain: number, type: Oscilla
   o.stop(ctx.currentTime + dur);
 }
 
+/** Stand-in shot shapes, by the recording each weapon uses. */
 const SHOT: Record<string, [dur: number, freq: number, gain: number]> = {
   pistol: [0.12, 2600, 0.7],
   smg: [0.09, 3000, 0.6],
   carbine: [0.16, 2200, 0.85],
   rifle: [0.3, 1500, 1],
   shotgun: [0.34, 900, 1.1],
+  lmg: [0.18, 1900, 0.95],
+};
+/** Which recording each weapon fires with, and how it is pitched and levelled. */
+const VOICE_OF: Record<string, [kind: string, gain: number, rate: number]> = {
+  pistol: ['pistol', 0.8, 1],
+  spistol: ['pistol', 0.25, 1.5],
+  revolver: ['pistol', 1, 0.82],
+  smg: ['smg', 0.8, 1],
+  sawnoff: ['shotgun', 1, 1.1],
+  shotgun: ['shotgun', 1, 1],
+  carbine: ['carbine', 0.9, 1.05],
+  arifle: ['carbine', 0.95, 0.95],
+  lmg: ['lmg', 1, 1],
+  rifle: ['rifle', 1, 1],
+  brifle: ['rifle', 1, 1.12],
+  sniper: ['rifle', 1.1, 0.88],
 };
 
 export const sfx = {
   shot(weapon: string) {
-    const [d, f, g] = SHOT[weapon] ?? SHOT.pistol;
-    noise(d, f, g);
-    tone(180, 50, d * 0.8, g * 0.5, 'triangle');
+    const [kind, gain, rate] = VOICE_OF[weapon] ?? VOICE_OF.pistol;
+    if (sample(`shot-${kind}`, gain, rate)) return;
+    const [d, f, g] = SHOT[kind];
+    noise(d, f, g * gain);
+    tone(180, 50, d * 0.8, g * gain * 0.5, 'triangle');
   },
-  distant: () => noise(0.35, 420, 0.35),
-  hit: () => (noise(0.08, 700, 0.5), tone(140, 60, 0.12, 0.4)),
-  thud: () => noise(0.1, 1800, 0.25, 2, 'bandpass'),
-  explosion: () => (noise(0.9, 380, 1.4), tone(90, 28, 0.7, 0.9)),
-  step: () => noise(0.04, 500, 0.08),
-  reload: () => (noise(0.03, 3500, 0.3, 4, 'bandpass'), setTimeout(() => noise(0.04, 2500, 0.35, 4, 'bandpass'), 140)),
+  distant: () => sample('distant', 0.6) || noise(0.35, 420, 0.35),
+  hit: () => sample('hit', 0.8) || (noise(0.08, 700, 0.5), tone(140, 60, 0.12, 0.4)),
+  thud: (kind = 'wall') => sample(kind === 'wall' ? 'ricochet' : 'wood', 0.55) || noise(0.1, 1800, 0.25, 2, 'bandpass'),
+  explosion: () => sample('explosion', 1.2) || (noise(0.9, 380, 1.4), tone(90, 28, 0.7, 0.9)),
+  /** One recording covers a few paces, so it is not started again while it is still running. */
+  step() {
+    const now = performance.now();
+    if (buffers.has('steps')) {
+      if (now - lastSteps < 2200) return;
+      lastSteps = now;
+      sample('steps', 0.45);
+    } else noise(0.04, 500, 0.08);
+  },
+  climb: () => sample('climb', 0.5) || noise(0.2, 600, 0.15),
+  reload: () => sample('reload', 0.6) || (noise(0.03, 3500, 0.3, 4, 'bandpass'), setTimeout(() => noise(0.04, 2500, 0.35, 4, 'bandpass'), 140)),
+  aid: () => sample('bandage', 0.6) || noise(0.3, 2400, 0.12, 1, 'bandpass'),
+  loot: () => sample('loot', 0.5) || noise(0.12, 1500, 0.15, 2, 'bandpass'),
   click: () => tone(900, 700, 0.04, 0.08, 'square'),
-  interrupt: () => (tone(520, 780, 0.12, 0.25, 'square'), setTimeout(() => tone(780, 1040, 0.16, 0.25, 'square'), 110)),
+  // a weapon snapped up, with a drum sting under it
+  interrupt: () => [sample('interrupt', 0.9), sample('interrupt-sting', 0.6)].some(Boolean) || (tone(520, 780, 0.12, 0.25, 'square'), setTimeout(() => tone(780, 1040, 0.16, 0.25, 'square'), 110)),
   bad: () => tone(300, 150, 0.3, 0.25, 'sawtooth'),
   zip: () => noise(0.18, 3000, 0.2, 3, 'bandpass'),
 };
+
+function track(state: MusicState): HTMLAudioElement {
+  let el = tracks.get(state);
+  if (!el) {
+    el = new Audio(`${BASE}music-${state}.mp3`);
+    el.loop = LOOPS[state];
+    el.volume = 0;
+    el.preload = 'auto';
+    el.addEventListener('error', () => {
+      missing.add(state);
+      if (musicNow === state) music(state);
+    });
+    tracks.set(state, el);
+  }
+  return el;
+}
+
+/** Cross-fades to the music for a state. A missing file simply plays nothing. */
+export function music(asked: MusicState | null) {
+  let state = asked;
+  while (state && missing.has(state)) state = STAND_IN[state] ?? null;
+  if (state === musicNow) return;
+  musicNow = state;
+  if (state) {
+    const el = track(state);
+    el.muted = muted;
+    if (!LOOPS[state]) el.currentTime = 0;
+    void el.play().catch(() => {});
+  }
+  clearInterval(fadeTimer);
+  fadeTimer = window.setInterval(() => {
+    let moving = false;
+    for (const [s, el] of tracks) {
+      const want = s === musicNow ? MUSIC_GAIN : 0;
+      const next = el.volume + Math.sign(want - el.volume) * Math.min(0.02, Math.abs(want - el.volume));
+      el.volume = Math.max(0, Math.min(1, next));
+      if (el.volume !== want) moving = true;
+      else if (want === 0 && !el.paused) el.pause();
+    }
+    if (!moving) clearInterval(fadeTimer);
+  }, 50);
+}
+
+/** The outdoor bed under a battle: day or night, or nothing on the map screen. */
+export function ambience(kind: 'day' | 'night' | null) {
+  if (kind === bedKind) return;
+  bedKind = kind;
+  bed?.pause();
+  bed = null;
+  if (!kind) return;
+  bed = new Audio(`${BASE}ambience-${kind}.mp3`);
+  bed.loop = true;
+  bed.volume = BED_GAIN;
+  bed.muted = muted;
+  void bed.play().catch(() => {});
+}

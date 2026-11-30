@@ -58,6 +58,17 @@ async function step(g: Game, u: Unit, isInterrupt: boolean): Promise<boolean> {
   if (isInterrupt) return false;
   if (ai.mode === 'combat') ai.mode = 'alert';
 
+  // the last of a beaten garrison does not sit in a corner of a big field: every few turns they come looking
+  const left = g.alive('enemy').length;
+  if (ai.mode === 'idle' && left <= 2 && left < g.units.filter((o) => o.side === 'enemy').length && g.turn % 4 === 0 && !u.level) {
+    const prey = g.alive('player').sort((a, b) => dist(u, a) - dist(u, b))[0];
+    if (prey) {
+      ai.mode = 'alert';
+      ai.role = 'hunter';
+      ai.lastKnown = { x: prey.x, y: prey.y };
+    }
+  }
+
   if (ai.mode === 'alert' && ai.lastKnown) {
     const lk = ai.lastKnown;
     if (ai.role === 'guard') {

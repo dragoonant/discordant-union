@@ -112,7 +112,7 @@ export function renderStrategic(root: HTMLElement, c: Campaign, v: StratView) {
       <div class="s-btns"><button data-s="laptop" class="go lap-open">Laptop${c.unread() ? `<i class="badge">${c.unread()}</i>` : ''}</button><button data-s="new">${v.confirmNew ? 'Really start over?' : 'New campaign'}</button></div>
     </header>
     <div class="s-body">
-      <div class="s-map">${tiles}</div>
+      <div class="s-mapbox"><div class="s-map" style="background-image:url(${import.meta.env.BASE_URL}assets/map/valley.jpg)">${tiles}</div></div>
       <aside class="s-side">
         ${alert}
         <section>

@@ -10,7 +10,7 @@ import { computeReach, findPath } from '../sim/path';
 import { GameMap } from '../sim/map';
 import { moraleWord, TRAITS } from '../sim/traits';
 import { BodyPart, facingTo, GameEvent, Point, Stance, Step, Unit } from '../sim/types';
-import { initAudio, sfx, toggleMute } from './audio';
+import { ambience, initAudio, music, sfx, toggleMute } from './audio';
 import { LapApp, lapAction, lapInput, newLapView, renderLaptop } from './laptop';
 import { portrait } from './portrait';
 import { Renderer, UIView } from './render';
@@ -96,7 +96,8 @@ async function present(ev: GameEvent): Promise<void> {
       if (u.side === 'enemy' && !g.seen.player.has(u.id)) return;
       const dur = ev.from.level !== ev.to.level ? 420 : u.stance === 'prone' ? 210 : u.stance === 'crouch' ? 150 : 105;
       view.animateMove(u.id, ev.from, ev.to, dur);
-      sfx.step();
+      if (ev.from.level !== ev.to.level) sfx.climb();
+      else sfx.step();
       if (u.side === 'enemy') view.focus(u.x, u.y);
       await sleep(dur);
       return;
@@ -109,6 +110,7 @@ async function present(ev: GameEvent): Promise<void> {
       const dur = 70 + Math.hypot(ev.to.x - ev.from.x, ev.to.y - ev.from.y) * 13;
       view.tracer(ev.from, ev.to, dur, ev.hit);
       sfx.shot(s.weapon.id);
+      music('battle');
       await sleep(dur + 50);
       if (!ev.hit && s.side === 'player') {
         log(`${s.name} misses.`);
@@ -133,7 +135,7 @@ async function present(ev: GameEvent): Promise<void> {
     }
     case 'objHit':
       if (!tileVisible(ev)) return;
-      sfx.thud();
+      sfx.thud(ev.kind);
       view.puff(ev.x, ev.y, ev.kind === 'wall' ? '#d8d0bd' : '#c9a66a');
       if (ev.destroyed) log(`The ${ev.kind} is blown apart.`);
       return;
@@ -164,7 +166,9 @@ async function present(ev: GameEvent): Promise<void> {
     case 'gear': {
       const u = g.unit(ev.unitId);
       if (u.side !== 'player') return;
-      sfx.click();
+      if (ev.action === 'bandage') sfx.aid();
+      else if (ev.action === 'pickup') sfx.loot();
+      else sfx.click();
       if (ev.action === 'bandage') {
         const t = g.unit(ev.targetId!);
         view.float(t, ev.heal ? `+${ev.heal}` : 'bandaged', '#8fe07c');
@@ -190,6 +194,7 @@ async function present(ev: GameEvent): Promise<void> {
       const t = g.unit(ev.unitId);
       const by = g.unit(ev.byId);
       view.float(t, '!', '#ff8a7a', 900);
+      music('battle');
       // on your own turn the camera only moves if he is actually off screen, so it never slides under the cursor
       view.focus(t.x, t.y, g.active === 'enemy' && !g.awaitingPlayer);
       log(`${cap(who(t))} spotted.`);
@@ -233,6 +238,7 @@ async function present(ev: GameEvent): Promise<void> {
       }
       return;
     case 'end': {
+      music(ev.winner === 'player' ? 'victory' : 'defeat');
       await sleep(700);
       const mine = g.units.filter((u) => u.side === 'player');
       const up = mine.filter((u) => u.alive).length;
@@ -761,6 +767,8 @@ function showStrat(report: BattleReport | null = strat.report) {
   $('help').classList.add('hidden');
   $('strat').classList.remove('hidden');
   renderStrategic($('strat'), campaign, strat);
+  music('map');
+  ambience(null);
 }
 
 function stratAction(a: string) {
@@ -860,6 +868,8 @@ function startBattle() {
   view.resize();
   view.centerOn(mercs[0].x + 0.5, mercs[0].y + 0.5);
   started = true;
+  music(p.defend ? 'battle' : 'tense');
+  ambience(game.night ? 'night' : 'day');
   log(p.defend ? `${p.enemies} of them, coming in fast. Hold ${game.name}.` : `${game.name}. ${p.enemies} hostiles, and they have not seen you.`);
   if (game.night) log('It is dark. Nobody sees far tonight.');
   if (!helpSeen) {

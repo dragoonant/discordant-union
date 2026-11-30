@@ -1,7 +1,17 @@
 import type { MercDef } from '../data/mercs';
 
-/** A small drawn bust, so every merc has a face without shipping any image files. */
-export function portrait(m: Pick<MercDef, 'look' | 'color' | 'fullName'>): string {
+/** Mercs with a rendered portrait in `assets/portraits/`. Anyone else, the player included, gets the drawn bust. */
+const PHOTOS = new Set(['vega', 'brick', 'okafor', 'wren', 'sable', 'rook', 'mags', 'pike', 'nela']);
+const BASE = `${import.meta.env.BASE_URL}assets/portraits/`;
+
+/**
+ * A merc's face. The rendered portrait is laid over the small drawn bust inside the same SVG, so every
+ * size rule written for the bust still applies and a missing file simply leaves the drawing showing.
+ */
+export function portrait(m: Pick<MercDef, 'look' | 'color' | 'fullName'> & { id?: string }): string {
+  const photo = m.id && PHOTOS.has(m.id)
+    ? `<clipPath id="pc-${m.id}"><rect width="64" height="64" rx="8"/></clipPath><g clip-path="url(#pc-${m.id})"><image href="${BASE}${m.id}.jpg" width="64" height="64" preserveAspectRatio="xMidYMid slice"/><rect y="60" width="64" height="4" fill="${m.color}"/></g>`
+    : '';
   const { skin, hair, style, beard, scar } = m.look;
   const hairShape: Record<typeof style, string> = {
     short: `<path d="M19 27c-2-14 6-20 13-20s15 6 13 20c-2-7-5-10-13-10s-11 3-13 10z" fill="${hair}"/>`,
@@ -22,5 +32,6 @@ export function portrait(m: Pick<MercDef, 'look' | 'color' | 'fullName'>): strin
     <circle cx="27" cy="27" r="1.600" fill="#1c1a18"/><circle cx="37" cy="27" r="1.600" fill="#1c1a18"/>
     <path d="M28 35q4 2 8 0" stroke="#3a2a22" stroke-width="1.400" fill="none" stroke-linecap="round"/>
     ${scar ? '<path d="M39 20l3 10" stroke="#a8554a" stroke-width="1.300" stroke-linecap="round"/>' : ''}
+    ${photo}
   </svg>`;
 }

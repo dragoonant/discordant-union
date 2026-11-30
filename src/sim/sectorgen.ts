@@ -23,9 +23,17 @@ export interface BattleSetup {
   night?: boolean;
 }
 
-const W = 36;
-const H = 26;
-const EDGE: Record<Edge, Point> = { W: { x: 2, y: 12 }, E: { x: 33, y: 13 }, N: { x: 17, y: 2 }, S: { x: 18, y: 23 } };
+/** The whole battlefield. */
+export const W = 80;
+export const H = 58;
+/** Each kind of sector has a set piece, laid out by hand on a 36 by 26 grid, in the middle of the field. */
+const CORE_W = 36;
+const CORE_H = 26;
+const OX = (W - CORE_W) / 2;
+const OY = (H - CORE_H) / 2;
+const EDGE: Record<Edge, Point> = { W: { x: 2, y: OY + 12 }, E: { x: W - 3, y: OY + 13 }, N: { x: OX + 17, y: 2 }, S: { x: OX + 18, y: H - 3 } };
+/** Nobody in the garrison starts closer than this to where the attackers arrive. */
+const STANDOFF = 18;
 
 interface Post extends Point {
   role: 'guard' | 'hunter';
@@ -37,26 +45,32 @@ export function generateBattle(b: BattleSetup): Scenario {
   const m = new GameMap(W, H, 'grass');
   const rng = new RNG(b.seed);
   const posts: Post[] = [];
+  // set pieces are written in their own coordinates; these shift them to the middle of the field
+  let ox = OX;
+  let oy = OY;
   const roofs: [number, number, number, number][] = [];
   const keep = new Uint8Array(W * H); // tiles the scatter must leave open
   const P = (x: number, y: number): Point => ({ x, y });
 
   const ground = (x0: number, y0: number, x1: number, y1: number, g: 'dirt' | 'road' | 'floor', hold = false) => {
-    for (let y = y0; y <= y1; y++)
-      for (let x = x0; x <= x1; x++)
+    for (let y = y0 + oy; y <= y1 + oy; y++)
+      for (let x = x0 + ox; x <= x1 + ox; x++)
         if (m.inBounds(x, y)) {
           m.ground[m.idx(x, y)] = g;
           if (hold) keep[m.idx(x, y)] = 1;
         }
   };
   const put = (kind: ObjKind, list: [number, number][]) =>
-    list.forEach(([x, y]) => {
+    list.forEach(([cx, cy]) => {
+      const [x, y] = [cx + ox, cy + oy];
+      if (!m.inBounds(x, y)) return;
       m.put(x, y, kind);
       keep[m.idx(x, y)] = 1;
     });
-  const post = (x: number, y: number, role: Post['role'] = 'hunter') => posts.push({ x, y, role });
+  const post = (x: number, y: number, role: Post['role'] = 'hunter') => posts.push({ x: x + ox, y: y + oy, role });
 
-  const building = (x0: number, y0: number, x1: number, y1: number) => {
+  const building = (cx0: number, cy0: number, cx1: number, cy1: number, men = 2) => {
+    const [x0, y0, x1, y1] = [cx0 + ox, cy0 + oy, cx1 + ox, cy1 + oy];
     const mx = (x0 + x1) >> 1;
     const my = (y0 + y1) >> 1;
     const side = rng.next() < 0.5 ? x0 : x1;
@@ -74,22 +88,87 @@ export function generateBattle(b: BattleSetup): Scenario {
         const edge = x === x0 || x === x1 || y === y0 || y === y1;
         m.put(x, y, !edge || is(doors, x, y) ? null : is(windows, x, y) ? 'window' : 'wall');
       }
-    post(x0 + 1 + randInt(rng, x1 - x0 - 1), y0 + 1 + randInt(rng, y1 - y0 - 1));
-    post(x0 + 1 + randInt(rng, x1 - x0 - 1), y0 + 1 + randInt(rng, y1 - y0 - 1));
+    for (let k = 0; k < men; k++) post(cx0 + 1 + randInt(rng, x1 - x0 - 1), cy0 + 1 + randInt(rng, y1 - y0 - 1));
   };
-  const roadH = () => ground(0, 12, W - 1, 13, 'road', true);
-  const roadV = () => ground(17, 0, 18, H - 1, 'road', true);
-  const scatter = (tree: number, bush: number, rock: number, dirt: number) => {
+  const roadH = () => ground(-OX, 12, W - 1 - OX, 13, 'road', true);
+  const roadV = () => ground(17, -OY, 18, H - 1 - OY, 'road', true);
+  const noise = (size: number) => {
+    const gw = Math.ceil(W / size) + 2;
+    const v = Array.from({ length: gw * (Math.ceil(H / size) + 2) }, () => rng.next());
+    return (x: number, y: number) => {
+      const [gx, gy] = [Math.floor(x / size), Math.floor(y / size)];
+      const [fx, fy] = [x / size - gx, y / size - gy];
+      const at = (i: number, j: number) => v[(gy + j) * gw + gx + i];
+      return (at(0, 0) * (1 - fx) + at(1, 0) * fx) * (1 - fy) + (at(0, 1) * (1 - fx) + at(1, 1) * fx) * fy;
+    };
+  };
+  const scatter = (treeAvg: number, bushAvg: number, rock: number, dirt: number) => {
+    outskirts();
+    const wood = noise(7);
     for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
         const i = m.idx(x, y);
         const r = rng.next();
+        const inCore = x >= OX && x < OX + CORE_W && y >= OY && y < OY + CORE_H;
+        const thick = inCore ? 1 : Math.max(0.35, (wood(x, y) - 0.3) * 5);
+        const tree = treeAvg * thick;
+        const bush = bushAvg * (inCore ? 1 : 0.7 + thick * 0.8);
         if (keep[i] || m.objs[i] || m.ground[i] !== 'grass') continue;
         if (r < tree) m.put(x, y, 'tree');
         else if (r < tree + bush) m.put(x, y, 'bush');
-        else if (r < tree + bush + rock) m.put(x, y, 'rock');
+        else if (r < tree + bush + rock * (inCore ? 1 : 2.5)) m.put(x, y, 'rock');
         else if (r < tree + bush + rock + dirt) m.ground[i] = 'dirt';
       }
+  };
+
+  const outer: Post[] = [];
+  /** The country round the set piece: steadings, fields, outposts and stockpiles, by what the sector is. */
+  const outskirts = () => {
+    [ox, oy] = [0, 0];
+    const core = posts.splice(0);
+    // chances out of one, in order: house, field, outpost, stockpile, rocks; whatever is left is open country
+    const MIX: Record<SectorKind, number[]> = {
+      forest: [0.05, 0, 0.05, 0.05, 0.25], camp: [0.05, 0, 0, 0.05, 0.25], farm: [0.2, 0.5, 0.03, 0.08, 0.05],
+      town: [0.5, 0.18, 0.06, 0.1, 0], mine: [0.12, 0, 0.14, 0.2, 0.4], depot: [0.15, 0.08, 0.2, 0.25, 0.1],
+      checkpoint: [0.15, 0.18, 0.18, 0.06, 0.12], fort: [0.1, 0, 0.35, 0.12, 0.18],
+    };
+    const mix = MIX[b.kind];
+    const [CW, CH] = [13, 11];
+    for (let gy = 0; gy + CH <= H; gy += CH) {
+      for (let gx = 1; gx + CW <= W; gx += CW) {
+        let r = rng.next();
+        const pick = mix.findIndex((c) => (r -= c) < 0);
+        const w = 5 + randInt(rng, 4);
+        const h = 4 + randInt(rng, 3);
+        const x = gx + 2 + randInt(rng, CW - w - 3);
+        const y = gy + 2 + randInt(rng, CH - h - 3);
+        // leave the set piece, its roads and the four arrival points alone
+        let clear = pick >= 0 && !(x - 2 < OX + CORE_W && x + w + 2 > OX && y - 2 < OY + CORE_H && y + h + 2 > OY);
+        for (const e of Object.values(EDGE)) if (Math.abs(x + w / 2 - e.x) < 11 && Math.abs(y + h / 2 - e.y) < 10) clear = false;
+        for (let yy = y - 1; clear && yy <= y + h + 1; yy++) for (let xx = x - 1; xx <= x + w + 1; xx++) if (!m.inBounds(xx, yy) || keep[m.idx(xx, yy)]) clear = false;
+        if (!clear) continue;
+        if (pick === 0) {
+          building(x, y, x + w, y + h, 1);
+          if (rng.next() < 0.6) put('crate', [[x - 1, y + 1], [x - 1, y + 2]]);
+        } else if (pick === 1) {
+          ground(x - 1, y, x + w + 1, y + h, 'dirt');
+          const gap = randInt(rng, w);
+          put('fence', Array.from({ length: w }, (_, k): [number, number] => [x + k, y - 1]).filter((_, k) => k !== gap && k !== gap + 1));
+        } else if (pick === 2) {
+          put('sandbag', [[x, y + 1], [x, y + 2], [x + 1, y], [x + 2, y], [x + 4, y + 1], [x + 4, y + 2]]);
+          post(x + 1, y + 1, 'guard');
+          post(x + 3, y + 1);
+        } else if (pick === 3) {
+          ground(x, y, x + w, y + h, 'dirt');
+          put('crate', [[x + 1, y + 1], [x + 2, y + 1], [x + 1, y + 2], [x + 4, y + 3], [x + 5, y + 3]]);
+          post(x + 3, y + 2);
+        } else {
+          for (let k = 0; k < 7; k++) put('rock', [[x + randInt(rng, w), y + randInt(rng, h)]]);
+        }
+      }
+    }
+    outer.push(...posts.splice(0));
+    posts.push(...core);
   };
 
   switch (b.kind) {
@@ -125,8 +204,8 @@ export function generateBattle(b: BattleSetup): Scenario {
       ground(9, 3, 32, 22, 'dirt');
       building(24, 5, 31, 10);
       for (let n = 0; n < 16; n++) {
-        const cx = 9 + randInt(rng, 14);
-        const cy = 4 + randInt(rng, 18);
+        const cx = OX + 9 + randInt(rng, 14);
+        const cy = OY + 4 + randInt(rng, 18);
         for (let k = 0; k < 2 + randInt(rng, 3); k++) {
           const x = cx + randInt(rng, 3) - 1;
           const y = cy + randInt(rng, 3) - 1;
@@ -170,9 +249,9 @@ export function generateBattle(b: BattleSetup): Scenario {
       break;
     case 'fort': {
       ground(11, 4, 31, 21, 'dirt', true);
-      for (let x = 11; x <= 31; x++) for (const y of [4, 21]) m.put(x, y, 'wall');
-      for (let y = 4; y <= 21; y++) for (const x of [11, 31]) m.put(x, y, 'wall');
-      for (const [x, y] of [[11, 12], [11, 13], [17, 21], [18, 21]]) m.put(x, y, null); // gates
+      for (let x = 11; x <= 31; x++) for (const y of [4, 21]) m.put(OX + x, OY + y, 'wall');
+      for (let y = 4; y <= 21; y++) for (const x of [11, 31]) m.put(OX + x, OY + y, 'wall');
+      for (const [x, y] of [[11, 12], [11, 13], [17, 21], [18, 21]]) m.put(OX + x, OY + y, null); // gates
       building(13, 6, 19, 10);
       building(23, 6, 29, 10);
       building(23, 15, 29, 19);
@@ -194,12 +273,27 @@ export function generateBattle(b: BattleSetup): Scenario {
 
   // ---- placing people ----
   const taken = new Set<number>();
-  const free = (x: number, y: number) => m.inBounds(x, y) && !m.blocksMove(x, y) && !taken.has(m.idx(x, y));
+  const free = (x: number, y: number) => m.inBounds(x, y) && !m.blocksMove(x, y) && !taken.has(m.idx(x, y)) && joined[m.idx(x, y)] === 1;
   const nearestFree = (c: Point, n: number, ok: (p: Point) => boolean = () => true): Point[] => {
     const all: Point[] = [];
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (free(x, y) && ok(P(x, y))) all.push(P(x, y));
     all.sort((p, q) => Math.hypot(p.x - c.x, p.y - c.y) - Math.hypot(q.x - c.x, q.y - c.y));
     return all.slice(0, n);
+  };
+  // everyone starts on ground that can be walked to from where the attackers arrive
+  const joined = new Uint8Array(W * H);
+  const join = () => {
+    const todo = [m.idx(EDGE[b.entry].x, EDGE[b.entry].y)];
+    joined[todo[0]] = 1;
+    while (todo.length) {
+      const i = todo.pop()!;
+      const [x, y] = [i % W, Math.floor(i / W)];
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (m.blocksMove(x + dx, y + dy)) continue;
+        const j = m.idx(x + dx, y + dy);
+        if (!joined[j]) (joined[j] = 1), todo.push(j);
+      }
+    }
   };
   const claim = (p: Point) => taken.add(m.idx(p.x, p.y));
   const edgeC = EDGE[b.entry];
@@ -208,8 +302,10 @@ export function generateBattle(b: BattleSetup): Scenario {
     for (let x = edgeC.x - (b.entry === 'N' || b.entry === 'S' ? 5 : 2); x <= edgeC.x + (b.entry === 'N' || b.entry === 'S' ? 5 : 2); x++)
       if (m.inBounds(x, y) && Math.abs(y - edgeC.y) <= (b.entry === 'N' || b.entry === 'S' ? 2 : 4)) m.put(x, y, null);
 
+  join();
+
   const units: Unit[] = [];
-  const centre = P(18, 12);
+  const centre = P(OX + 18, OY + 12);
   const squadTiles = b.defend ? nearestFree(centre, b.squad.length, (p) => m.ground[m.idx(p.x, p.y)] !== 'floor' || b.kind !== 'fort') : nearestFree(edgeC, b.squad.length);
   b.squad.forEach((u, i) => {
     const t = squadTiles[i];
@@ -219,16 +315,27 @@ export function generateBattle(b: BattleSetup): Scenario {
   });
 
   const far = (p: Point, d: number) => Math.hypot(p.x - edgeC.x, p.y - edgeC.y) >= d;
-  const spots = posts.filter((p) => free(p.x, p.y) && far(p, 10));
-  for (let i = spots.length - 1; i > 0; i--) {
-    const j = randInt(rng, i + 1);
-    [spots[i], spots[j]] = [spots[j], spots[i]];
+  const shuffled = (list: Post[]) => {
+    const l = list.filter((p) => free(p.x, p.y) && far(p, STANDOFF));
+    for (let i = l.length - 1; i > 0; i--) {
+      const j = randInt(rng, i + 1);
+      [l[i], l[j]] = [l[j], l[i]];
+    }
+    return l;
+  };
+  // filled from the end: the set piece first, with every third man out in the country round it
+  const inner = shuffled(posts);
+  const out = shuffled(outer);
+  const spots: Post[] = [];
+  while (inner.length || out.length) {
+    const next = spots.length % 3 === 2 ? out.pop() ?? inner.pop() : inner.pop() ?? out.pop();
+    spots.unshift(next!);
   }
   // a lookout on a roof or two, on the corner nearest the way the attackers come
   const lookouts: Post[] = [];
   for (const [x0, y0, x1, y1] of roofs) {
     const corner = P(Math.abs(x0 - edgeC.x) < Math.abs(x1 - edgeC.x) ? x0 : x1, Math.abs(y0 - edgeC.y) < Math.abs(y1 - edgeC.y) ? y0 : y1);
-    if (far(corner, 9) && lookouts.length < (b.kind === 'fort' ? 3 : 1) && rng.next() < 0.7) lookouts.push({ ...corner, role: 'guard', level: 1 });
+    if (far(corner, STANDOFF) && Math.abs(corner.x - W / 2) < CORE_W / 2 && Math.abs(corner.y - H / 2) < CORE_H / 2 && lookouts.length < (b.kind === 'fort' ? 3 : 1) && rng.next() < 0.7) lookouts.push({ ...corner, role: 'guard', level: 1 });
   }
   const roofTaken = new Set<number>();
   b.enemies.forEach((spec, i) => {
@@ -247,7 +354,7 @@ export function generateBattle(b: BattleSetup): Scenario {
     } else if (b.defend) {
       // attackers spread along their edge and come straight in
       const along = b.entry === 'N' || b.entry === 'S';
-      const c = along ? P(4 + randInt(rng, W - 8), edgeC.y) : P(edgeC.x, 3 + randInt(rng, H - 6));
+      const c = along ? P(edgeC.x - 14 + randInt(rng, 29), edgeC.y) : P(edgeC.x, edgeC.y - 10 + randInt(rng, 21));
       at = nearestFree(c, 1)[0];
     } else if (spots.some((q) => free(q.x, q.y))) {
       let s = spots.pop()!;
@@ -256,14 +363,14 @@ export function generateBattle(b: BattleSetup): Scenario {
       role = s.role;
       if (role === 'guard') stance = 'crouch';
     } else {
-      const c = P(8 + randInt(rng, W - 12), 3 + randInt(rng, H - 6));
-      at = nearestFree(c, 1, (p) => far(p, 12))[0] ?? nearestFree(centre, 1)[0];
+      const c = P(OX + randInt(rng, CORE_W), OY + randInt(rng, CORE_H));
+      at = nearestFree(c, 1, (p) => far(p, STANDOFF))[0] ?? nearestFree(centre, 1)[0];
     }
     if (!level) claim(at);
     const face = role === 'guard' || b.defend ? facingTo(edgeC.x - at.x, edgeC.y - at.y) : randInt(rng, 8);
     let route: Point[] | undefined;
     if (!b.defend && role === 'hunter' && i % 4 === 3) {
-      const to = nearestFree(P(6 + randInt(rng, W - 12), 4 + randInt(rng, H - 8)), 1, (p) => far(p, 9))[0];
+      const to = nearestFree(P(at.x - 16 + randInt(rng, 33), at.y - 12 + randInt(rng, 25)), 1, (p) => far(p, STANDOFF))[0];
       if (to) {
         role = 'patrol';
         route = [to, { ...at }];

@@ -3,6 +3,9 @@ import type { Game } from '../sim/game';
 import { Ground, ObjKind } from '../sim/map';
 import { Reach, stepCost } from '../sim/path';
 import { DIRS, Point, Step, Unit } from '../sim/types';
+import { FEET, FIGURE_SCALE, FIGURE_TOP, figureSheet, FRAME, loadFigures } from './figures';
+import { loadProps, propImage, propFor } from './props';
+import { loadTextures, pattern, TEX_PER_TILE, TexName } from './textures';
 
 const TW = 64;
 const TH = 32;
@@ -10,6 +13,9 @@ const TH = 32;
 const ROOF_PX = 46;
 
 const GROUND: Record<Ground, string> = { grass: '#4f6d3d', dirt: '#7d6b4d', road: '#66635d', floor: '#958870' };
+/** The photographed surface for each kind of ground; the colours above are what shows until it loads. */
+const GROUND_TEX: Record<Ground, TexName> = { grass: 'grass', dirt: 'dirt', road: 'road', floor: 'floor' };
+type Face = 'top' | 'left' | 'right';
 
 const shadeCache = new Map<string, string>();
 function shade(hex: string, f: number): string {
@@ -67,6 +73,9 @@ export class Renderer {
     private game: () => Game,
   ) {
     this.ctx = canvas.getContext('2d')!;
+    loadTextures();
+    loadFigures();
+    loadProps();
     this.resize();
   }
 
@@ -269,6 +278,148 @@ export class Renderer {
 
   // ---------- drawing ----------
 
+  private faceMatrix = new DOMMatrix();
+
+  /**
+   * Fills the current path with a surface photograph laid along that face of the world, then shades it.
+   * `f` is brightness: under 1 darkens (side faces, fog of war), over 1 lifts. With no photograph loaded
+   * it falls back to the flat colour.
+   */
+  private paint(tex: TexName | null, color: string, f: number, face: Face = 'top', lift = 0, path?: Path2D) {
+    const ctx = this.ctx;
+    const fill = () => (path ? ctx.fill(path) : ctx.fill());
+    const pat = tex && pattern(ctx, tex);
+    if (!pat) {
+      ctx.fillStyle = shade(color, f);
+      fill();
+      return;
+    }
+    const k = TW / 2 / TEX_PER_TILE;
+    const j = TH / 2 / TEX_PER_TILE;
+    const m = this.faceMatrix;
+    m.a = k;
+    m.b = face === 'right' ? -j : j;
+    m.c = face === 'top' ? -k : 0;
+    m.d = face === 'top' ? j : 0.17;
+    m.e = this.cam.x;
+    m.f = this.cam.y - lift;
+    pat.setTransform(m);
+    ctx.fillStyle = pat;
+    fill();
+    if (f < 0.995) {
+      ctx.fillStyle = `rgba(${tex === 'plaster' ? '30,20,10' : '6,9,7'},${(1 - f).toFixed(3)})`;
+      fill();
+    } else if (f > 1.005) {
+      ctx.fillStyle = `rgba(255,255,240,${Math.min(0.3, f - 1).toFixed(3)})`;
+      fill();
+    }
+  }
+
+  private lonePatch(i: number): boolean {
+    const map = this.game().map;
+    if (map.ground[i] !== 'dirt') return false;
+    const x = i % map.w;
+    const y = (i - x) / map.w;
+    let same = 0;
+    for (const d of DIRS) if (map.inBounds(x + d.x, y + d.y) && map.ground[map.idx(x + d.x, y + d.y)] === 'dirt') same++;
+    return same < 3;
+  }
+
+  /** A soft dark seam along every edge where two kinds of ground meet, like a worn verge. */
+  private verges() {
+    const g = this.game();
+    const { ctx } = this;
+    const map = g.map;
+    ctx.lineCap = 'round';
+    for (const [width, style] of [[9, 'rgba(38,32,22,0.16)'], [4, 'rgba(38,32,22,0.3)']] as const) {
+      ctx.lineWidth = width;
+      ctx.strokeStyle = style;
+      ctx.beginPath();
+      for (let y = 0; y < map.h; y++) {
+        for (let x = 0; x < map.w; x++) {
+          const i = map.idx(x, y);
+          if (!g.explored[i]) continue;
+          const c = this.toScreen(x + 0.5, y + 0.5);
+          if (c.x < -TW || c.x > this.vw + TW || c.y < -TH || c.y > this.vh + TH) continue;
+          if (x + 1 < map.w && g.explored[i + 1] && map.ground[i + 1] !== map.ground[i] && !this.lonePatch(i) && !this.lonePatch(i + 1)) {
+            const a = this.toScreen(x + 1, y);
+            const b = this.toScreen(x + 1, y + 1);
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+          }
+          if (y + 1 < map.h && g.explored[i + map.w] && map.ground[i + map.w] !== map.ground[i] && !this.lonePatch(i) && !this.lonePatch(i + map.w)) {
+            const a = this.toScreen(x, y + 1);
+            const b = this.toScreen(x + 1, y + 1);
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+          }
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.lineCap = 'butt';
+  }
+
+  private shade: HTMLCanvasElement | null = null;
+
+  /**
+   * Shadows cast across the ground by everything that stands on it, with the light in the upper left.
+   * They are drawn solid on a spare canvas and laid over the ground once, so overlapping shadows do
+   * not pile up darker.
+   */
+  private shadows() {
+    const g = this.game();
+    const map = g.map;
+    const sc = (this.shade ??= document.createElement('canvas'));
+    if (sc.width !== this.canvas.width || sc.height !== this.canvas.height) {
+      sc.width = this.canvas.width;
+      sc.height = this.canvas.height;
+    }
+    if (!sc.width || !sc.height) return; // the canvas has no size while the battle screen is hidden
+    const s = sc.getContext('2d')!;
+    s.setTransform(1, 0, 0, 1, 0, 0);
+    s.clearRect(0, 0, sc.width, sc.height);
+    s.setTransform(this.ctx.getTransform());
+    s.fillStyle = '#000';
+    const HEIGHT: Partial<Record<ObjKind, number>> = { wall: 46, window: 46, fence: 30, crate: 20, sandbag: 15, rock: 18 };
+    for (let y = 0; y < map.h; y++) {
+      for (let x = 0; x < map.w; x++) {
+        const i = map.idx(x, y);
+        if (!g.explored[i]) continue;
+        const c = this.toScreen(x + 0.5, y + 0.5);
+        if (c.x < -TW * 3 || c.x > this.vw + TW || c.y < -TH * 3 || c.y > this.vh + TH) continue;
+        const o = map.objs[i];
+        const roofed = map.roof[i] > 0 && g.knownRoofs.has(map.roof[i]);
+        if (o?.kind === 'tree') {
+          s.beginPath();
+          s.ellipse(c.x + 26, c.y + 13, 30, 9, Math.atan2(TH, TW), 0, Math.PI * 2);
+          s.fill();
+          continue;
+        }
+        const h = roofed ? ROOF_PX : o ? HEIGHT[o.kind] ?? 0 : 0;
+        if (!h) continue;
+        const reach = (h / 46) * 0.85; // tiles of shadow, falling east
+        const a = this.toScreen(x, y);
+        const b = this.toScreen(x + 1 + reach, y + 0.12);
+        const d = this.toScreen(x + 1 + reach, y + 1.12);
+        const e = this.toScreen(x, y + 1);
+        s.beginPath();
+        s.moveTo(a.x, a.y);
+        s.lineTo(b.x, b.y);
+        s.lineTo(d.x, d.y);
+        s.lineTo(e.x, e.y);
+        s.closePath();
+        s.fill();
+      }
+    }
+    const { ctx } = this;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = g.night ? 0.2 : 0.34;
+    ctx.drawImage(sc, 0, 0);
+    ctx.restore();
+  }
+
   private diamond(x: number, y: number, inset = 0, lift = 0) {
     const ctx = this.ctx;
     const t = this.toScreen(x + inset, y + inset);
@@ -283,77 +434,132 @@ export class Renderer {
     ctx.closePath();
   }
 
-  private block(x: number, y: number, h: number, color: string, f: number, inset = 0, base = 0) {
+  private block(x: number, y: number, h: number, color: string, f: number, inset = 0, base = 0, tex: TexName | null = null) {
     const ctx = this.ctx;
     const r = this.toScreen(x + 1 - inset, y + inset);
     const b = this.toScreen(x + 1 - inset, y + 1 - inset);
     const l = this.toScreen(x + inset, y + 1 - inset);
-    ctx.fillStyle = shade(color, 0.62 * f);
     ctx.beginPath();
     ctx.moveTo(l.x, l.y - base);
     ctx.lineTo(b.x, b.y - base);
     ctx.lineTo(b.x, b.y - h);
     ctx.lineTo(l.x, l.y - h);
     ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = shade(color, 0.8 * f);
+    this.paint(tex, color, (tex === 'plaster' ? 0.7 : 0.56) * f, 'left');
+    const grime = tex === 'plaster' && base === 0 && h > 20;
+    if (grime) {
+      const dirt = ctx.createLinearGradient(0, b.y, 0, b.y - h);
+      dirt.addColorStop(0, 'rgba(46,38,24,0.5)');
+      dirt.addColorStop(0.45, 'rgba(46,38,24,0)');
+      ctx.fillStyle = dirt;
+      ctx.fill();
+    }
     ctx.beginPath();
     ctx.moveTo(b.x, b.y - base);
     ctx.lineTo(r.x, r.y - base);
     ctx.lineTo(r.x, r.y - h);
     ctx.lineTo(b.x, b.y - h);
     ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = shade(color, f);
+    this.paint(tex, color, (tex === 'plaster' ? 0.93 : 0.82) * f, 'right');
+    if (grime) {
+      const dirt = ctx.createLinearGradient(0, b.y, 0, b.y - h);
+      dirt.addColorStop(0, 'rgba(46,38,24,0.42)');
+      dirt.addColorStop(0.4, 'rgba(46,38,24,0)');
+      ctx.fillStyle = dirt;
+      ctx.fill();
+    }
     this.diamond(x, y, inset, h);
-    ctx.fill();
+    // the top of a wall is weathered stone, darker than its faces
+    this.paint(tex, color, tex === 'plaster' ? 0.78 * f : f, 'top', h);
+    if (tex && tex !== 'plaster') {
+      ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+    }
   }
 
   private drawObj(kind: ObjKind, x: number, y: number, f: number, fade: boolean) {
     const ctx = this.ctx;
     const c = this.toScreen(x + 0.5, y + 0.5);
+    if (kind !== 'wall' && kind !== 'window') {
+      // contact shade, so the thing sits on the ground instead of floating over it
+      ctx.fillStyle = 'rgba(0,0,0,0.2)';
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y + 1, kind === 'tree' ? 12 : 25, kind === 'tree' ? 6 : 12.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const prop = propFor(kind, x, y);
+    const img = prop && propImage(prop.name);
+    if (prop && img) {
+      const w = prop.width;
+      const h = (w * img.naturalHeight) / img.naturalWidth;
+      ctx.globalAlpha = fade && kind === 'tree' ? 0.35 : 1;
+      ctx.drawImage(img, c.x - w / 2, c.y + prop.drop - h, w, h);
+      ctx.globalAlpha = 1;
+      if (f < 1) {
+        // out of sight: the same picture as a dark silhouette over itself
+        const dark = propImage(prop.name, true);
+        if (dark) {
+          ctx.globalAlpha = (1 - f) * (fade && kind === 'tree' ? 0.35 : 1);
+          ctx.drawImage(dark, c.x - w / 2, c.y + prop.drop - h, w, h);
+          ctx.globalAlpha = 1;
+        }
+      }
+      return;
+    }
     if (fade) ctx.globalAlpha = 0.35;
     switch (kind) {
       case 'wall':
-        this.block(x, y, 46, '#b7aa90', f);
+        this.block(x, y, 46, '#b7aa90', f, 0, 0, 'plaster');
         break;
       case 'window':
         ctx.globalAlpha = 1;
-        this.block(x, y, 18, '#b7aa90', f);
+        this.block(x, y, 18, '#b7aa90', f, 0, 0, 'plaster');
         ctx.globalAlpha = fade ? 0.12 : 0.28;
         this.block(x, y, 40, '#9fd0e6', f, 0.3, 18);
         ctx.globalAlpha = fade ? 0.35 : 1;
-        this.block(x, y, 46, '#b7aa90', f, 0, 40);
+        this.block(x, y, 46, '#b7aa90', f, 0, 40, 'plaster');
         break;
       case 'fence':
-        this.block(x, y, 30, '#8d6c42', f, 0.02);
+        this.block(x, y, 30, '#8d6c42', f, 0.02, 0, 'wood');
         break;
       case 'crate':
         ctx.globalAlpha = 1;
-        this.block(x, y, 20, '#b08448', f, 0.13);
+        this.block(x, y, 20, '#b08448', f, 0.13, 0, 'wood');
         break;
       case 'sandbag':
         ctx.globalAlpha = 1;
-        this.block(x, y, 8, '#b9a87c', f, 0.04);
-        this.block(x, y, 15, '#c4b388', f, 0.1, 8);
+        this.block(x, y, 8, '#b9a87c', f, 0.04, 0, 'sack');
+        this.block(x, y, 15, '#c4b388', f, 0.1, 8, 'sack');
         break;
       case 'rock':
         ctx.globalAlpha = 1;
-        this.block(x, y, 12, '#8b8d8a', f, 0.08);
-        this.block(x, y, 18, '#9a9c98', f, 0.24, 12);
+        this.block(x, y, 12, '#8b8d8a', f, 0.08, 0, 'stone');
+        this.block(x, y, 18, '#9a9c98', f, 0.24, 12, 'stone');
         break;
       case 'tree':
-        this.block(x, y, 30, '#6b4b2c', f, 0.4);
-        for (const [dx, dy, r, col] of [[-9, -34, 15, '#2c5529'], [9, -36, 15, '#31602d'], [0, -48, 17, '#3a7034']] as const) {
-          ctx.fillStyle = shade(col, f);
+        this.block(x, y, 16, '#4f3a25', f, 0.42);
+        // a pine: four tiers, each lit from the left and dark on the right
+        for (const [base, top, half] of [[-10, -40, 21], [-26, -54, 17], [-41, -66, 13], [-55, -78, 9]] as const) {
+          ctx.fillStyle = shade('#2f5a2c', f);
           ctx.beginPath();
-          ctx.arc(c.x + dx, c.y + dy, r, 0, Math.PI * 2);
+          ctx.moveTo(c.x - half, c.y + base);
+          ctx.lineTo(c.x, c.y + top);
+          ctx.lineTo(c.x, c.y + base + 5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = shade('#1c3a1e', f);
+          ctx.beginPath();
+          ctx.moveTo(c.x + half, c.y + base);
+          ctx.lineTo(c.x, c.y + top);
+          ctx.lineTo(c.x, c.y + base + 5);
+          ctx.closePath();
           ctx.fill();
         }
         break;
       case 'bush':
         ctx.globalAlpha = 0.92;
-        for (const [dx, dy, r, col] of [[-8, -4, 9, '#3b6a31'], [7, -5, 10, '#447838'], [0, -11, 10, '#4d8640']] as const) {
+        for (const [dx, dy, r, col] of [[-9, -3, 9, '#27481f'], [8, -4, 10, '#2c5223'], [0, -6, 11, '#31592a'], [-5, -10, 8, '#3f6e33'], [5, -12, 8, '#3a6630'], [-2, -15, 6, '#4f8240']] as const) {
           ctx.fillStyle = shade(col, f);
           ctx.beginPath();
           ctx.arc(c.x + dx, c.y + dy, r, 0, Math.PI * 2);
@@ -389,13 +595,38 @@ export class Renderer {
       ctx.stroke();
       ctx.restore();
     }
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    const sheet = figureSheet(u.side === 'enemy' ? 'enemy' : 'merc', u.stance);
+    if (sheet) {
+      // whose soldier this is: a disc of the unit's own colour under the feet
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.scale(1, 0.5);
+      ctx.fillStyle = u.color;
+      ctx.globalAlpha = 0.32;
+      ctx.beginPath();
+      ctx.arc(0, 0, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = u.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+    // a soft shadow falling east, like everything else on the field
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
     ctx.beginPath();
-    ctx.ellipse(p.x, p.y, 11, 5.5, 0, 0, Math.PI * 2);
+    if (sheet) ctx.ellipse(p.x + 7, p.y + 3, u.stance === 'prone' ? 17 : 13, u.stance === 'prone' ? 6 : 4.5, Math.atan2(TH, TW), 0, Math.PI * 2);
+    else ctx.ellipse(p.x, p.y, 11, 5.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
     let top: number;
-    if (u.stance === 'prone') {
+    if (sheet) {
+      top = p.y - FIGURE_TOP[u.stance];
+      const size = FRAME * FIGURE_SCALE;
+      if (hit) ctx.filter = 'brightness(2.6)';
+      ctx.drawImage(sheet, u.facing * FRAME, 0, FRAME, FRAME, p.x - FEET.x * FIGURE_SCALE, p.y - FEET.y * FIGURE_SCALE, size, size);
+      if (hit) ctx.filter = 'none';
+    } else if (u.stance === 'prone') {
       top = p.y - 14;
       ctx.strokeStyle = body;
       ctx.lineCap = 'round';
@@ -498,7 +729,9 @@ export class Renderer {
     const sel = g.units[ui.selectedId];
     const selAp = sel && g.canControl(sel) ? sel.ap : -1;
 
-    // ground
+    // ground: every tile of one surface and one light goes into a single path, so there are no seams
+    const lit = new Map<string, Path2D>();
+    const marks: { c: Point; i: number; vis: boolean }[] = [];
     for (let y = 0; y < map.h; y++) {
       for (let x = 0; x < map.w; x++) {
         const i = map.idx(x, y);
@@ -506,21 +739,57 @@ export class Renderer {
         const c = this.toScreen(x + 0.5, y + 0.5);
         if (c.x < -TW || c.x > this.vw + TW || c.y < -TH || c.y > this.vh + TH * 3) continue;
         const vis = g.visible[i] === 1;
-        const tone = (vis ? 1 : 0.42) * (1 + (((x * 7 + y * 13) % 5) - 2) * 0.025);
-        ctx.fillStyle = shade(GROUND[map.ground[i]], tone);
-        this.diamond(x, y);
-        ctx.fill();
-        if (map.rubble[i]) {
-          ctx.fillStyle = shade('#3d382f', vis ? 1 : 0.5);
-          for (const [dx, dy] of [[-9, 1], [4, -4], [8, 3], [-2, 5], [0, -1]]) ctx.fillRect(c.x + dx, c.y + dy, 4, 2.5);
-        }
-        if (ui.reach && selAp >= 0 && ui.mode === 'normal' && ui.reach.cost[i] <= selAp && ui.reach.cost[i] > 0) {
-          ctx.fillStyle = 'rgba(150,200,255,0.15)';
-          this.diamond(x, y, 0.04);
-          ctx.fill();
-        }
+        // a lone bare tile is drawn as a worn patch in the grass, not as a hard diamond
+        const patch = this.lonePatch(i);
+        const key = `${patch ? 'grass' : map.ground[i]}|${vis ? 1 : 0}`;
+        let path = lit.get(key);
+        if (!path) lit.set(key, (path = new Path2D()));
+        const t = this.toScreen(x, y);
+        path.moveTo(t.x, t.y);
+        path.lineTo(t.x + TW / 2, t.y + TH / 2);
+        path.lineTo(t.x, t.y + TH);
+        path.lineTo(t.x - TW / 2, t.y + TH / 2);
+        path.closePath();
+        marks.push({ c, i, vis });
       }
     }
+    for (const [key, path] of lit) {
+      const [ground, vis] = key.split('|') as [Ground, string];
+      this.paint(GROUND_TEX[ground], GROUND[ground], vis === '1' ? 1 : 0.42, 'top', 0, path);
+    }
+    for (const { c, i, vis } of marks) {
+      const x = i % map.w;
+      const y = (i - x) / map.w;
+      if (this.lonePatch(i)) {
+        const k = 0.8 + ((x * 7 + y * 13) % 5) * 0.08;
+        for (const [dx, dy, r] of [[0, 0, 15], [-9, 2, 9], [9, -2, 10], [3, 5, 8]]) {
+          const wear = ctx.createRadialGradient(0, 0, 0, 0, 0, r * k);
+          wear.addColorStop(0, `rgba(88,70,44,${vis ? 0.4 : 0.14})`);
+          wear.addColorStop(1, 'rgba(88,70,44,0)');
+          ctx.save();
+          ctx.translate(c.x + dx * k, c.y + dy);
+          ctx.scale(1, 0.5);
+          ctx.fillStyle = wear;
+          ctx.fillRect(-r * k, -r * k, 2 * r * k, 2 * r * k);
+          ctx.restore();
+        }
+      }
+      if (map.rubble[i]) {
+        ctx.fillStyle = shade('#3d382f', vis ? 1 : 0.5);
+        for (const [dx, dy] of [[-9, 1], [4, -4], [8, 3], [-2, 5], [0, -1]]) ctx.fillRect(c.x + dx, c.y + dy, 4, 2.5);
+      }
+      if (ui.reach && selAp >= 0 && ui.mode === 'normal' && ui.reach.cost[i] <= selAp && ui.reach.cost[i] > 0) {
+        ctx.fillStyle = 'rgba(150,200,255,0.07)';
+        this.diamond(x, y, 0.04);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(190,220,255,0.16)';
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+      }
+    }
+
+    this.verges();
+    this.shadows();
 
     // ground overlays
     if (ui.mode === 'grenade' && ui.hover) {
@@ -653,16 +922,29 @@ export class Renderer {
           if (!solid && edge) {
             // a doorway: open below, lintel above
             if (fade) ctx.globalAlpha = 0.35;
-            this.block(x, y, ROOF_PX, '#b7aa90', f, 0, 36);
+            this.block(x, y, ROOF_PX, '#b7aa90', f, 0, 36, 'plaster');
             ctx.globalAlpha = 1;
           } else if (!solid && (!openRoofs.has(b) || up)) {
             // the roof itself, lifted off any building the squad is inside or has a target in
             ctx.globalAlpha = fade ? 0.35 : openRoofs.has(b) ? 0.45 : 1;
-            ctx.fillStyle = shade('#857a68', g.explored[i] ? 1 : 0.9);
             this.diamond(x, y, 0, ROOF_PX);
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(0,0,0,0.12)';
-            ctx.lineWidth = 1;
+            this.paint('roof', '#857a68', 0.94, 'top', ROOF_PX);
+            ctx.globalAlpha = 1;
+          }
+          if ((solid || edge) && !openRoofs.has(b)) {
+            ctx.globalAlpha = fade ? 0.35 : 1;
+            this.diamond(x, y, -0.012, ROOF_PX);
+            this.paint('roof', '#857a68', 0.94, 'top', ROOF_PX);
+            ctx.strokeStyle = `rgba(226,206,170,0.7)`;
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            for (const [dx, dy, x0, y0, x1, y1] of [[1, 0, 1, 0, 1, 1], [-1, 0, 0, 0, 0, 1], [0, 1, 0, 1, 1, 1], [0, -1, 0, 0, 1, 0]]) {
+              if (map.roofAt(x + dx, y + dy) === b) continue;
+              const p0 = this.toScreen(x + x0, y + y0);
+              const p1 = this.toScreen(x + x1, y + y1);
+              ctx.moveTo(p0.x, p0.y - ROOF_PX);
+              ctx.lineTo(p1.x, p1.y - ROOF_PX);
+            }
             ctx.stroke();
             ctx.globalAlpha = 1;
           }
@@ -705,6 +987,11 @@ export class Renderer {
       ctx.setLineDash([]);
     }
 
+    const edge = ctx.createRadialGradient(this.vw / 2, this.vh / 2, Math.min(this.vw, this.vh) * 0.35, this.vw / 2, this.vh / 2, Math.hypot(this.vw, this.vh) * 0.62);
+    edge.addColorStop(0, 'rgba(8,10,8,0)');
+    edge.addColorStop(1, 'rgba(8,10,8,0.3)');
+    ctx.fillStyle = edge;
+    ctx.fillRect(0, 0, this.vw, this.vh);
     if (g.night) {
       // moonlight: everything cooler and dimmer, effects and labels left bright on top
       ctx.fillStyle = 'rgba(14, 22, 58, 0.42)';
