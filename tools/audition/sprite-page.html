@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Figure sprites</title>
+<style>
+  body { background: #333; color: #ddd; font: 13px system-ui; margin: 12px; }
+  canvas { display: block; margin: 4px 0 14px; background: repeating-conic-gradient(#555 0 25%, #666 0 50%) 0 0 / 24px 24px; max-width: 100%; }
+</style>
+<p id="log">Rendering…</p>
+<script type="importmap">{ "imports": { "three": "/three/build/three.module.js", "three/addons/": "/three/examples/jsm/" } }</script>
+<script type="module">
+  // Draws every model in /glb from the game's eight facings, with the game's own camera: a 2:1
+  // isometric view (30 degrees above the horizon, turned 45 degrees). One sheet per model, eight
+  // frames across; every frame is FRAME px square and the figure's feet sit at ANCHOR.
+  import * as THREE from 'three';
+  import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+  const FRAME = 192;
+  const SPAN = 2.6; // metres across one frame
+  const LOOK_AT = 0.8; // metres above the feet at the centre of the frame
+  // real sizes, so the three poses of one soldier agree: height standing and kneeling, length lying down
+  const SIZE = { stand: ['y', 1.8], crouch: ['y', 1.25], prone: ['xz', 2.1] };
+  // the game's facings, in its own order (src/sim/types.ts DIRS): world x is east, world y is south
+  const DIRS = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+  // which way each model faces as it comes out of the generator, in degrees; found by eye
+  const params = new URLSearchParams(location.search);
+  const YAW = Object.fromEntries((params.get('yaw') ?? '').split(',').filter(Boolean).map((s) => s.split(':')).map(([k, v]) => [k, Number(v)]));
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  renderer.setSize(FRAME, FRAME, false);
+  renderer.setPixelRatio(1);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  const cam = new THREE.OrthographicCamera(-SPAN / 2, SPAN / 2, SPAN / 2, -SPAN / 2, 0.1, 50);
+  const target = new THREE.Vector3(0, LOOK_AT, 0);
+  cam.position.copy(target).add(new THREE.Vector3(1, Math.SQRT2 * Math.tan(Math.PI / 6), 1).multiplyScalar(8));
+  cam.lookAt(target);
+
+  const log = document.getElementById('log');
+  const names = await (await fetch('/models.json')).json();
+  const done = [];
+  for (const name of names) {
+    const pose = name.split('-').pop();
+    const gltf = await new GLTFLoader().loadAsync(`/glb/${name}.glb`);
+    const model = gltf.scene;
+    // the generator bakes its own lighting into the colour, so the model is drawn mostly unlit
+    model.traverse((o) => {
+      if (o.isMesh) {
+        o.material = new THREE.MeshLambertMaterial({ map: o.material.map ?? null, color: o.material.map ? 0xffffff : o.material.color });
+      }
+    });
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    const [axis, metres] = SIZE[pose] ?? SIZE.stand;
+    const k = metres / (axis === 'y' ? size.y : Math.max(size.x, size.z));
+    const centre = box.getCenter(new THREE.Vector3());
+    model.position.set(-centre.x * k, -box.min.y * k, -centre.z * k);
+    model.scale.setScalar(k);
+    const turn = new THREE.Group();
+    turn.add(model);
+    const scene = new THREE.Scene();
+    scene.add(turn);
+    scene.add(new THREE.AmbientLight(0xffffff, 2.1));
+    const sun = new THREE.DirectionalLight(0xfff2dc, 1.3);
+    sun.position.set(-3, 6, 1); // from the upper left of the screen, as on the battlefield
+    scene.add(sun);
+
+    const sheet = document.createElement('canvas');
+    sheet.width = FRAME * 8;
+    sheet.height = FRAME;
+    const g = sheet.getContext('2d');
+    DIRS.forEach(([dx, dy], d) => {
+      turn.rotation.y = Math.atan2(dx, dy) + ((YAW[name] ?? 0) * Math.PI) / 180;
+      renderer.clear();
+      renderer.render(scene, cam);
+      g.drawImage(renderer.domElement, d * FRAME, 0);
+    });
+    document.body.append(Object.assign(document.createElement('div'), { textContent: name }), sheet);
+    const blob = await new Promise((r) => sheet.toBlob(r, 'image/png'));
+    await fetch(`/save?name=${name}`, { method: 'POST', body: blob });
+    done.push(name);
+  }
+  log.textContent = `Saved ${done.length}: ${done.join(', ')}`;
+  window.__done = done;
+</script>

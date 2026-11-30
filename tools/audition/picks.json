@@ -1,0 +1,80 @@
+{
+  "note": "Owner's picks from the sound audition page, 2026-11-29. take: 1 = A, 2 = B, 0 = neither (redo). Voice seeds are the Qwen voice-design seeds of the chosen take, for generating the rest of that merc's lines.",
+  "music": {
+    "title": 1,
+    "map": 1,
+    "tense": 1,
+    "battle": "r2-battle-2",
+    "victory": 1,
+    "defeat": 1
+  },
+  "musicNotes": {
+    "battle": "Let it build on top of the unseen music. This is too bright; it needs to feel more grim, as it is mercs fighting against an overwhelming force."
+  },
+  "voices": {
+    "vega": {
+      "take": 1,
+      "seed": 6301
+    },
+    "brick": {
+      "take": 2,
+      "seed": 6312
+    },
+    "okafor": {
+      "take": 1,
+      "round": 2,
+      "file": "r2-voice-okafor-1",
+      "seed": 6421
+    },
+    "wren": {
+      "take": 1,
+      "seed": 6331
+    },
+    "sable": {
+      "take": 1,
+      "seed": 6341
+    },
+    "rook": {
+      "take": 2,
+      "seed": 6352
+    },
+    "mags": {
+      "take": 1,
+      "seed": 6361
+    },
+    "pike": {
+      "take": 2,
+      "seed": 6372
+    },
+    "nela": {
+      "take": 1,
+      "seed": 6381
+    }
+  },
+  "sfx": {
+    "shot-pistol": "r2-shot-pistol-1",
+    "shot-smg": "r2-shot-smg-1",
+    "shot-carbine": 1,
+    "shot-rifle": 2,
+    "shot-shotgun": 2,
+    "shot-lmg": 1,
+    "explosion": "r2-explosion-1",
+    "distant": "r2-distant-1",
+    "reload": 2,
+    "hit": 2,
+    "ricochet": 2,
+    "wood": 2,
+    "steps": 2,
+    "climb": "r2-climb-2",
+    "bandage": 1,
+    "loot": 1,
+    "interrupt": "r2-interrupt-2",
+    "ambience-day": 2,
+    "ambience-night": 2,
+    "interrupt-sting": "r2-interrupt-sting-2"
+  },
+  "sfxNotes": {
+    "distant": "Too loud",
+    "interrupt": "Both round-two ideas were marked B: the snap and the sting play together."
+  }
+}
