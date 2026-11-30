@@ -326,12 +326,16 @@ export class Game {
       u.ammo--;
       const calc = hitChance(this, u, t, o, i);
       const from = { x: u.x, y: u.y, level: u.level };
-      if (this.rng.next() * 100 < calc.chance) {
+      if (this.rng.next() * 100 >= calc.chance) {
+        await this.strayBullet(u, t);
+      } else if (calc.coverAt && this.rng.next() * 100 < calc.coverStop) {
+        // on target, but the cover in front of him takes it
+        await this.emit({ type: 'shot', shooterId: u.id, from, to: { ...calc.coverAt, level: 0 }, hit: false, stoppedBy: calc.coverLabel });
+        await this.damageObj(calc.coverAt.x, calc.coverAt.y, w.damage);
+      } else {
         await this.emit({ type: 'shot', shooterId: u.id, from, to: { x: t.x, y: t.y, level: t.level }, hit: true });
         const dmg = Math.round(w.damage * randRange(this.rng, 0.75, 1.25) * PART_MULT[o.part]);
         await this.damageUnit(t, u, dmg, o.part, false);
-      } else {
-        await this.strayBullet(u, t);
       }
     }
     await this.afterAction(u, this.refreshSight(), false);

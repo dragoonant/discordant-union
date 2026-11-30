@@ -1,8 +1,8 @@
 import type { Game } from './game';
 import { lineTiles, rayBlocked } from './los';
-import { FULL, GameMap, HALF } from './map';
+import { FULL, GameMap, HALF, OBJ } from './map';
 import { has, moraleMod } from './traits';
-import { BodyPart, eyeOf, Unit } from './types';
+import { BodyPart, eyeOf, Point, Stance, Unit } from './types';
 
 export interface ShotOpts {
   /** Extra AP spent steadying the shot, 0-4. */
@@ -17,7 +17,25 @@ export interface HitCalc {
   /** No clear line of fire at all. */
   blocked: boolean;
   ap: number;
+  /** Percent chance that the target's cover stops a bullet that was otherwise on target. */
+  coverStop: number;
+  /** What that cover is, for the tooltip. */
+  coverLabel: string;
+  /** The tile of that cover. */
+  coverAt: Point | null;
+  /** Chance the shot actually wounds: `chance` less what the cover stops. */
+  net: number;
 }
+
+/**
+ * How much of each body part low cover screens, by the target's stance. A standing
+ * soldier's head is clear of it; a crouched one shows little else.
+ */
+export const COVER_SCREEN: Record<Stance, Record<BodyPart, number>> = {
+  stand: { head: 0, torso: 0.5, legs: 1 },
+  crouch: { head: 0.5, torso: 1, legs: 1 },
+  prone: { head: 1, torso: 1, legs: 1 },
+};
 
 export const MAX_AIM = 4;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -33,7 +51,7 @@ export function lineOfFire(map: GameMap, s: Unit, t: Unit): boolean {
 
 /** What stands between a shooter and a target, ignoring cover the shooter is leaning on. */
 export function coverBetween(map: GameMap, sx: number, sy: number, tx: number, ty: number) {
-  let cover = false;
+  let cover: Point | null = null;
   let obstruction = 0;
   let foliage = 0;
   for (const p of lineTiles(sx, sy, tx, ty)) {
@@ -46,7 +64,7 @@ export function coverBetween(map: GameMap, sx: number, sy: number, tx: number, t
     if (p.x === tx && p.y === ty) continue;
     if (map.height(p.x, p.y) !== HALF) continue;
     if (Math.max(Math.abs(p.x - sx), Math.abs(p.y - sy)) <= 1) continue;
-    if (Math.max(Math.abs(p.x - tx), Math.abs(p.y - ty)) <= 1) cover = true;
+    if (Math.max(Math.abs(p.x - tx), Math.abs(p.y - ty)) <= 1) cover = { x: p.x, y: p.y };
     else obstruction++;
   }
   return { cover, obstruction, foliage };
@@ -79,7 +97,9 @@ export function hitChance(g: Game, s: Unit, t: Unit, o: ShotOpts, burstIndex = 0
   if (s.level > t.level) add('High ground', 8);
   if (s.level < t.level) add('Target above', -12);
   // things on the ground are no cover from, or against, someone on a roof
-  if (c.cover && s.level === t.level && !s.level) add('Target behind cover', t.stance === 'stand' ? -25 : -35);
+  const covered = c.cover && s.level === t.level && !s.level ? c.cover : null;
+  // a half-hidden target is harder to draw a bead on; the cover itself is a separate roll
+  if (covered) add('Target behind cover', t.stance === 'stand' ? -10 : -15);
   if (s.level === t.level && !s.level) add('Obstructed shot', -10 * Math.min(c.obstruction, 2));
   add('Foliage', -6 * Math.min(c.foliage, 3));
   if (o.part === 'head') add('Head shot', -25);
@@ -92,7 +112,19 @@ export function hitChance(g: Game, s: Unit, t: Unit, o: ShotOpts, burstIndex = 0
 
   const blocked = !lineOfFire(g.map, s, t);
   const sum = mods.reduce((a, m) => a + m.value, 0);
-  return { chance: blocked ? 0 : clamp(sum, 2, 98), mods, blocked, ap: shotCost(s, o) };
+  const chance = blocked ? 0 : clamp(sum, 2, 98);
+  const kind = covered && g.map.obj(covered.x, covered.y)?.kind;
+  const coverStop = kind ? Math.round(OBJ[kind].stop * COVER_SCREEN[t.stance][o.part] * 100) : 0;
+  return {
+    chance,
+    mods,
+    blocked,
+    ap: shotCost(s, o),
+    coverStop,
+    coverLabel: kind ? OBJ[kind].label : '',
+    coverAt: coverStop ? covered : null,
+    net: Math.round((chance * (100 - coverStop)) / 100),
+  };
 }
 
 export const PART_MULT: Record<BodyPart, number> = { head: 2, torso: 1, legs: 0.7 };
