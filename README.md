@@ -56,6 +56,11 @@ The laptop and you (step 5):
 - Mail order costs a quarter more than a shop and takes a day to arrive, at the Landing or any town you hold
 - Sector stores: collect deliveries, and pass gear from one merc to another
 
+## Play it online
+
+The latest `main` is published at https://dragoonant.github.io/discordant-union/ by
+`.github/workflows/pages.yml` on every push. Saves stay in each player's own browser.
+
 ## Run it
 
 ```
